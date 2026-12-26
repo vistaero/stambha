@@ -55,24 +55,36 @@ fn policy(bytes: &[u8]) -> Result<Policy> {
     let mut external = Cursor(bytes);
     let mut acl = Cursor(field(&mut external, b"acl", 17)?);
     external.end()?;
-    let mut first = Cursor(Cursor(acl.0).take(16)?.value);
-    let (policy, rights): (_, &[&[u8]]) = match first.take(12)?.value {
-        b"dacl" => (Policy::Default, &[b"dacl"]),
-        b"oa" => (
-            Policy::PrivateKeyUsage,
-            &[b"oa", b"ock", b"odel", b"okd", b"osgn"],
-        ),
-        _ => return Err(refuse!("SEP unsupported user access policy")),
-    };
-    for right in rights {
-        if !matches!(field(&mut acl, right, 1)?, [0xff] | [1]) {
+    // macOS 26B131 sends the nested ACL in dictionary enumeration order,
+    // independent of the sorted outer IPC fields. Normalize only the order.
+    const RIGHTS: [&[u8]; 5] = [b"oa", b"ock", b"odel", b"okd", b"osgn"];
+    let mut seen = [false; RIGHTS.len()];
+    while !acl.0.is_empty() {
+        let mut pair = Cursor(acl.take(16)?.value);
+        let name = pair.take(12)?.value;
+        if !matches!(pair.take(1)?.value, [0xff] | [1]) {
             return Err(refuse!(
                 "SEP user reference requires an unconditional grant"
             ));
         }
+        pair.end()?;
+        if name == b"dacl" && !seen.contains(&true) {
+            acl.end()?;
+            return Ok(Policy::Default);
+        }
+        let index = RIGHTS
+            .iter()
+            .position(|&right| right == name)
+            .ok_or(refuse!("SEP unsupported user access policy"))?;
+        if seen[index] {
+            return Err(refuse!("SEP duplicate user access right"));
+        }
+        seen[index] = true;
     }
-    acl.end()?;
-    Ok(policy)
+    if seen.contains(&false) {
+        return Err(refuse!("SEP incomplete user access policy"));
+    }
+    Ok(Policy::PrivateKeyUsage)
 }
 
 fn parse(bytes: &[u8]) -> Result<Request<'_>> {
@@ -225,6 +237,31 @@ pub(super) mod tests {
             assert!(parse(&request(13, kind, 1)).is_err());
         }
         assert!(parse(&request(10, 0, 1)).is_err());
+    }
+
+    #[test]
+    fn nested_acl_order_varies_but_duplicates_or_mixed_grants_never_authorize() {
+        // 26B131 CryptoTokenKit enumeration order, independent of the
+        // sorted top-level request. Use the general DER writer for this set.
+        use stela_formats::der::encode;
+        let decode = |rights: &[&str]| {
+            let mut acl = Vec::new();
+            for name in rights {
+                let mut pair = encode(12, name.as_bytes());
+                pair.extend(encode(1, &[1]));
+                acl.extend(encode(0x30, &pair));
+            }
+            let external = dictionary(&[(b"acl", encode(0x31, &acl))]);
+            policy(Cursor(&external).take(17).unwrap().value)
+        };
+        assert_eq!(
+            decode(&["ock", "odel", "osgn", "oa", "okd"]).unwrap(),
+            Policy::PrivateKeyUsage
+        );
+        assert!(decode(&["ock", "odel", "osgn", "oa", "okd", "oa"]).is_err());
+        assert!(decode(&["dacl", "osgn"]).is_err());
+        assert!(decode(&["osgn", "dacl"]).is_err());
+        assert!(decode(&["ock", "odel", "osgn", "oa", "okd", "other"]).is_err());
     }
 
     #[test]
