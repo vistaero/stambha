@@ -484,7 +484,7 @@ impl KeyStore {
                 .filter(|handle| *handle <= -3 && message.variant() == 0);
             let result = (|| {
                 if let Some(handle) = user {
-                    return user_reference::create(
+                    return user_reference::perform(
                         handle,
                         &mut header,
                         self.keybags.as_ref(),

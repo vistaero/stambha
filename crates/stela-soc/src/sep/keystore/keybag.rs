@@ -1188,7 +1188,11 @@ impl Keybags {
 
     /// Class C, this device only. Session binding is by negative UID. A new
     /// bag for the same UID must never be able to reopen an old reference.
-    pub(super) fn user_reference_root(&self, handle: i32) -> Result<Zeroizing<[u8; 32]>> {
+    pub(super) fn user_reference_root(
+        &self,
+        handle: i32,
+        kind: super::user_reference::Kind,
+    ) -> Result<Zeroizing<[u8; 32]>> {
         if handle > -3 {
             return Err(refuse!("SEP expected a bound user keybag"));
         }
@@ -1199,7 +1203,10 @@ impl Keybags {
         Ok(mac(
             &bag.device,
             &[
-                b"Stela user reference class 10 type 7 v1",
+                match kind {
+                    super::user_reference::Kind::P256 => b"Stela user reference class 10 type 4 v1",
+                    super::user_reference::Kind::P384 => b"Stela user reference class 10 type 7 v1",
+                },
                 &handle.to_le_bytes(),
                 &bag.header.uuid,
             ],

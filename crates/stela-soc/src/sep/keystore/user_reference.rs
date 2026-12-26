@@ -1,11 +1,11 @@
-//! User-scoped P-384 key generation. The guest supplies the access policy;
-//! accept only unrestricted private use after first unlock on this device.
-//! This path neither certifies a device nor accepts standalone references.
+//! Class 10 user references. Require the bound bag after its first unlock
+//! on every operation. Only unconditional rights can be granted here.
 use super::super::Entropy;
 use super::{
     Fields,
     dictionary::{dictionary, number, tagged},
     keybag::Keybags,
+    reference_key::ReferenceKey,
 };
 use crate::Result;
 use alloc::vec::Vec;
@@ -19,6 +19,25 @@ use stela_contracts::refuse;
 use stela_formats::der::Cursor;
 use zeroize::Zeroizing;
 
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(super) enum Kind {
+    P256,
+    P384,
+}
+
+/// Stable values authenticated by the class 10 P-256 descriptor.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+#[repr(u8)]
+pub(super) enum Policy {
+    Default = 0,
+    PrivateKeyUsage = 1,
+}
+
+enum Request<'a> {
+    Create(Kind, Policy),
+    Sign(&'a [u8], &'a [u8; 32]),
+}
+
 fn field<'a>(pairs: &mut Cursor<'a>, name: &[u8], tag: u32) -> Result<&'a [u8]> {
     let mut entry = Cursor(pairs.take(16)?.value);
     if entry.take(12)?.value != name {
@@ -29,33 +48,75 @@ fn field<'a>(pairs: &mut Cursor<'a>, name: &[u8], tag: u32) -> Result<&'a [u8]> 
     Ok(value)
 }
 
-fn policy(bytes: &[u8]) -> Result<()> {
+/// Security's SecAccessControlCreateWithFlags emits a default ACL or
+/// per-operation rights for privateKeyUsage. A nested constraint (presence,
+/// passcode, biometrics), false or additional field always fails closed.
+fn policy(bytes: &[u8]) -> Result<Policy> {
+    let mut external = Cursor(bytes);
+    let mut acl = Cursor(field(&mut external, b"acl", 17)?);
+    external.end()?;
+    let mut first = Cursor(Cursor(acl.0).take(16)?.value);
+    let (policy, rights): (_, &[&[u8]]) = match first.take(12)?.value {
+        b"dacl" => (Policy::Default, &[b"dacl"]),
+        b"oa" => (
+            Policy::PrivateKeyUsage,
+            &[b"oa", b"ock", b"odel", b"okd", b"osgn"],
+        ),
+        _ => return Err(refuse!("SEP unsupported user access policy")),
+    };
+    for right in rights {
+        if !matches!(field(&mut acl, right, 1)?, [0xff] | [1]) {
+            return Err(refuse!(
+                "SEP user reference requires an unconditional grant"
+            ));
+        }
+    }
+    acl.end()?;
+    Ok(policy)
+}
+
+fn parse(bytes: &[u8]) -> Result<Request<'_>> {
     let mut outer = Cursor(bytes);
     let mut pairs = Cursor(outer.take(17)?.value);
     outer.end()?;
-    // The context is not evidence of authorization. Only the default ACL
-    // needs no additional credential; no access groups or extra options.
-    if field(&mut pairs, b"acmh", 4)?.len() != 16
-        || !field(&mut pairs, b"ag", 16)?.is_empty()
-        || field(&mut pairs, b"bc", 2)? != [10]
-    {
+    // The context is not evidence of authorization. No access groups.
+    if field(&mut pairs, b"acmh", 4)?.len() != 16 || !field(&mut pairs, b"ag", 16)?.is_empty() {
         return Err(refuse!("SEP unsupported user reference scope"));
     }
-    let mut external = Cursor(field(&mut pairs, b"ed", 17)?);
-    let mut acl = Cursor(field(&mut external, b"acl", 17)?);
-    external.end()?;
-    if !matches!(field(&mut acl, b"dacl", 1)?, [0xff] | [1]) {
-        return Err(refuse!("SEP user reference requires default ACL"));
+    let mut next = Cursor(Cursor(pairs.0).take(16)?.value);
+    if next.take(12)?.value == b"d" {
+        let digest = field(&mut pairs, b"d", 4)?
+            .try_into()
+            .map_err(|_| refuse!("SEP user signing requires a SHA-256 digest"))?;
+        if field(&mut pairs, b"o", 12)? != b"osgn" {
+            return Err(refuse!("SEP expected user signing operation"));
+        }
+        let mut rk = Cursor(pairs.take(16)?.value);
+        if rk.take(12)?.value != b"rk" {
+            return Err(refuse!("SEP expected user key reference"));
+        }
+        let blob = rk.take(17)?.encoded;
+        rk.end()?;
+        pairs.end()?;
+        return Ok(Request::Sign(blob, digest));
     }
-    acl.end()?;
-    if field(&mut pairs, b"kt", 2)? != [7] || field(&mut pairs, b"o", 12)? != b"oc" {
-        return Err(refuse!("SEP expected P-384 user reference creation"));
+    if field(&mut pairs, b"bc", 2)? != [10] {
+        return Err(refuse!("SEP expected a class 10 user key"));
+    }
+    let policy = policy(field(&mut pairs, b"ed", 17)?)?;
+    let kind = match field(&mut pairs, b"kt", 2)? {
+        [4] => Kind::P256,
+        [7] if policy == Policy::Default => Kind::P384,
+        _ => return Err(refuse!("SEP unsupported user reference type or policy")),
+    };
+    if field(&mut pairs, b"o", 12)? != b"oc" {
+        return Err(refuse!("SEP expected user reference creation"));
     }
     pairs.end()?;
-    Ok(())
+    Ok(Request::Create(kind, policy))
 }
 
-pub(super) fn create(
+pub(super) fn perform(
     handle: i32,
     fields: &mut Fields<'_>,
     bags: Option<&Keybags>,
@@ -66,13 +127,25 @@ pub(super) fn create(
     }
     let request = fields.blob()?;
     fields.end()?;
-    policy(request)?;
-    let root = bags
-        .ok_or(refuse!("SEP missing user bags"))?
-        .user_reference_root(handle)?;
-    let mut salt = [0; 32];
-    entropy.fill(&mut salt)?;
-    descriptor(&root, &salt)
+    let operation = parse(request)?;
+    let bags = bags.ok_or(refuse!("SEP missing user bags"))?;
+    match operation {
+        Request::Create(Kind::P384, Policy::Default) => {
+            let root = bags.user_reference_root(handle, Kind::P384)?;
+            let mut salt = [0; 32];
+            entropy.fill(&mut salt)?;
+            descriptor(&root, &salt)
+        }
+        Request::Create(Kind::P384, _) => Err(refuse!("SEP unsupported P-384 policy")),
+        Request::Create(Kind::P256, policy) => {
+            let root = bags.user_reference_root(handle, Kind::P256)?;
+            ReferenceKey::create_user(&root, policy, entropy)
+        }
+        Request::Sign(blob, digest) => {
+            let root = bags.user_reference_root(handle, Kind::P256)?;
+            ReferenceKey::sign_user(&root, blob, digest)
+        }
+    }
 }
 
 // A public salt identifies the pair. Reconstruct the same key from the
@@ -119,33 +192,64 @@ fn descriptor(root: &[u8; 32], salt: &[u8; 32]) -> Result<Vec<u8>> {
 }
 
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
     use super::*;
 
-    fn request(class: u8, kind: u8, allowed: u8) -> Vec<u8> {
+    pub(crate) fn request(class: u8, kind: u8, allowed: u8) -> Vec<u8> {
+        with_acl(class, kind, dictionary(&[(b"dacl", tagged(1, &[allowed]))]))
+    }
+
+    fn with_acl(class: u8, kind: u8, acl: Vec<u8>) -> Vec<u8> {
         dictionary(&[
             (b"acmh", tagged(4, &[0; 16])),
             (b"ag", tagged(0x30, &[])),
             (b"bc", number(class)),
-            (
-                b"ed",
-                dictionary(&[(b"acl", dictionary(&[(b"dacl", tagged(1, &[allowed]))]))]),
-            ),
+            (b"ed", dictionary(&[(b"acl", acl)])),
             (b"kt", number(kind)),
             (b"o", tagged(12, b"oc")),
         ])
     }
 
     #[test]
-    fn only_a_complete_default_user_policy_is_accepted() {
-        let bytes = request(10, 7, 0xff);
-        policy(&bytes).unwrap();
-        for n in 0..bytes.len() {
-            assert!(policy(&bytes[..n]).is_err());
+    fn the_default_policy_accepts_only_supported_types_and_complete_grants() {
+        for kind in [4, 7] {
+            let bytes = request(10, kind, 0xff);
+            assert!(matches!(
+                parse(&bytes),
+                Ok(Request::Create(_, Policy::Default))
+            ));
+            for n in 0..bytes.len() {
+                assert!(parse(&bytes[..n]).is_err());
+            }
+            assert!(parse(&request(10, kind, 0)).is_err());
+            assert!(parse(&request(13, kind, 1)).is_err());
         }
-        assert!(policy(&request(10, 7, 0)).is_err());
-        assert!(policy(&request(13, 7, 1)).is_err());
-        assert!(policy(&request(10, 4, 1)).is_err());
+        assert!(parse(&request(10, 0, 1)).is_err());
+    }
+
+    #[test]
+    fn private_usage_never_downgrades_a_constrained_or_missing_right() {
+        let allow = tagged(1, &[1]);
+        let mut rights: Vec<(&[u8], Vec<u8>)> =
+            [b"oa".as_slice(), b"ock", b"odel", b"okd", b"osgn"]
+                .into_iter()
+                .map(|name| (name, allow.clone()))
+                .collect();
+        let request = with_acl(10, 4, dictionary(&rights));
+        assert!(matches!(
+            parse(&request),
+            Ok(Request::Create(Kind::P256, Policy::PrivateKeyUsage))
+        ));
+        assert!(parse(&with_acl(10, 7, dictionary(&rights))).is_err());
+        for i in 0..rights.len() {
+            for restricted in [tagged(1, &[0]), dictionary(&[(b"require", allow.clone())])] {
+                rights[i].1 = restricted;
+                assert!(parse(&with_acl(10, 4, dictionary(&rights))).is_err());
+            }
+            rights[i].1 = allow.clone();
+        }
+        rights.pop();
+        assert!(parse(&with_acl(10, 4, dictionary(&rights))).is_err());
     }
 
     #[test]

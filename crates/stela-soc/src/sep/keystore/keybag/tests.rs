@@ -671,28 +671,90 @@ const UNLOCKED_SINCE_LOAD: u32 = BEEN_UNLOCKED;
 
 #[test]
 fn user_references_follow_the_bound_bag_and_first_unlock() {
+    use super::super::user_reference::Kind;
+    for kind in [Kind::P256, Kind::P384] {
+        let mut sep = Sep::new(ROOT);
+        let handle = sep.create(2, SECRET);
+        let saved = sep.save(2, handle);
+        assert!(sep.bags().user_reference_root(handle, kind).is_err());
+        sep.bind(handle).unwrap();
+        assert!(sep.bags().user_reference_root(SESSION_BAG, kind).is_err());
+        sep.lock_state(UNLOCK, SECRET).unwrap();
+        let root = sep.bags().user_reference_root(SESSION_BAG, kind).unwrap();
+        sep.lock_state(LOCK, &[]).unwrap();
+        assert!(root == sep.bags().user_reference_root(SESSION_BAG, kind).unwrap());
+        assert!(
+            sep.bags()
+                .user_reference_root(SESSION_BAG - 1, kind)
+                .is_err()
+        );
+        let mut next = Sep::new(ROOT);
+        let loaded = next.load(&saved).unwrap();
+        next.bind(loaded).unwrap();
+        assert!(next.bags().user_reference_root(SESSION_BAG, kind).is_err());
+        next.lock_state(UNLOCK, SECRET).unwrap();
+        assert!(root == next.bags().user_reference_root(SESSION_BAG, kind).unwrap());
+        (next.entropy)(&mut [0; 7]).unwrap();
+        let replacement = next.create(2, SECRET);
+        next.bind(replacement).unwrap();
+        next.lock_state(UNLOCK, SECRET).unwrap();
+        assert!(root != next.bags().user_reference_root(SESSION_BAG, kind).unwrap());
+    }
+}
+
+#[test]
+fn p256_user_signing_checks_the_bag_on_each_ipc_call() {
+    use super::super::user_reference::tests::request as constructor;
+    use stela_formats::der::{Cursor, encode};
+
+    fn perform(sep: &mut Sep, version: u32, params: &[u8]) -> Result<Vec<u8>, Refusal> {
+        let mut body = handle_body(SESSION_BAG);
+        body.extend_from_slice(&0u32.to_le_bytes());
+        blob(&mut body, params);
+        let fields = sep.ask(version, 0x22, 0, &body)?;
+        let len = u32::from_le_bytes(fields[..4].try_into().unwrap()) as usize;
+        Ok(fields[4..4 + len].to_vec())
+    }
+
     let mut sep = Sep::new(ROOT);
     let handle = sep.create(2, SECRET);
     let saved = sep.save(2, handle);
-    assert!(sep.bags().user_reference_root(handle).is_err());
     sep.bind(handle).unwrap();
-    assert!(sep.bags().user_reference_root(SESSION_BAG).is_err());
+    let create = constructor(10, 4, 1);
+    assert!(perform(&mut sep, 2, &create).is_err());
     sep.lock_state(UNLOCK, SECRET).unwrap();
-    let root = sep.bags().user_reference_root(SESSION_BAG).unwrap();
+    let reference = perform(&mut sep, 2, &create).unwrap();
+    // AP requests can exceed the SEP's short response encoder's 255 bytes.
+    let mut params = Vec::new();
+    for (name, value) in [
+        ("acmh", encode(4, &[0; 16])),
+        ("ag", encode(0x30, &[])),
+        ("d", encode(4, &[7; 32])),
+        ("o", encode(12, b"osgn")),
+        ("rk", reference),
+    ] {
+        let mut pair = encode(12, name.as_bytes());
+        pair.extend(value);
+        params.extend(encode(0x30, &pair));
+    }
+    let sign = encode(0x31, &params);
+    let result = perform(&mut sep, 1, &sign).unwrap();
+    let mut outer = Cursor(&result);
+    p256::ecdsa::Signature::from_der(outer.take(4).unwrap().value).unwrap();
+    outer.end().unwrap();
     sep.lock_state(LOCK, &[]).unwrap();
-    assert!(root == sep.bags().user_reference_root(SESSION_BAG).unwrap());
-    assert!(sep.bags().user_reference_root(SESSION_BAG - 1).is_err());
+    assert_eq!(perform(&mut sep, 2, &sign).unwrap(), result);
     let mut next = Sep::new(ROOT);
     let loaded = next.load(&saved).unwrap();
     next.bind(loaded).unwrap();
-    assert!(next.bags().user_reference_root(SESSION_BAG).is_err());
+    assert!(perform(&mut next, 2, &sign).is_err());
     next.lock_state(UNLOCK, SECRET).unwrap();
-    assert!(root == next.bags().user_reference_root(SESSION_BAG).unwrap());
+    assert_eq!(perform(&mut next, 2, &sign).unwrap(), result);
     (next.entropy)(&mut [0; 7]).unwrap();
     let replacement = next.create(2, SECRET);
     next.bind(replacement).unwrap();
     next.lock_state(UNLOCK, SECRET).unwrap();
-    assert!(root != next.bags().user_reference_root(SESSION_BAG).unwrap());
+    assert!(perform(&mut next, 2, &sign).is_err());
 }
 
 #[test]
