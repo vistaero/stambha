@@ -670,6 +670,32 @@ const LOCKED_WITH_PASSCODE: u32 = 1;
 const UNLOCKED_SINCE_LOAD: u32 = BEEN_UNLOCKED;
 
 #[test]
+fn user_references_follow_the_bound_bag_and_first_unlock() {
+    let mut sep = Sep::new(ROOT);
+    let handle = sep.create(2, SECRET);
+    let saved = sep.save(2, handle);
+    assert!(sep.bags().user_reference_root(handle).is_err());
+    sep.bind(handle).unwrap();
+    assert!(sep.bags().user_reference_root(SESSION_BAG).is_err());
+    sep.lock_state(UNLOCK, SECRET).unwrap();
+    let root = sep.bags().user_reference_root(SESSION_BAG).unwrap();
+    sep.lock_state(LOCK, &[]).unwrap();
+    assert!(root == sep.bags().user_reference_root(SESSION_BAG).unwrap());
+    assert!(sep.bags().user_reference_root(SESSION_BAG - 1).is_err());
+    let mut next = Sep::new(ROOT);
+    let loaded = next.load(&saved).unwrap();
+    next.bind(loaded).unwrap();
+    assert!(next.bags().user_reference_root(SESSION_BAG).is_err());
+    next.lock_state(UNLOCK, SECRET).unwrap();
+    assert!(root == next.bags().user_reference_root(SESSION_BAG).unwrap());
+    (next.entropy)(&mut [0; 7]).unwrap();
+    let replacement = next.create(2, SECRET);
+    next.bind(replacement).unwrap();
+    next.lock_state(UNLOCK, SECRET).unwrap();
+    assert!(root != next.bags().user_reference_root(SESSION_BAG).unwrap());
+}
+
+#[test]
 fn a_first_login_creates_saves_binds_and_unlocks_and_the_next_boot_loads_and_unlocks() {
     let mut sep = Sep::new(ROOT);
     // Before the login, the session handle has no bag: today's answer.

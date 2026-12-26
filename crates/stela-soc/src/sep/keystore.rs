@@ -58,6 +58,7 @@ mod dictionary;
 mod keybag;
 mod reference_key;
 mod system_key;
+mod user_reference;
 mod volume_key;
 
 use super::{
@@ -474,26 +475,38 @@ impl KeyStore {
         let message = Message::parse(&bytes).map_err(refuse)?;
         let mut fields = message.fields();
         if command == system_key::PERFORM_OPERATION {
-            let operation = match system_key::operation(message.variant(), &mut fields) {
-                Ok(operation) => operation,
-                Err(reason) => {
-                    self.diagnostics.record(system_key::diagnostic(
-                        message.variant(),
-                        &mut message.fields(),
-                    ));
-                    return Err(refuse(reason));
+            let mut header = message.fields();
+            let user = header
+                .lword()
+                .and_then(|_| header.word())
+                .ok()
+                .map(|word| word as i32)
+                .filter(|handle| *handle <= -3 && message.variant() == 0);
+            let result = (|| {
+                if let Some(handle) = user {
+                    return user_reference::create(
+                        handle,
+                        &mut header,
+                        self.keybags.as_ref(),
+                        entropy,
+                    );
                 }
-            };
-            let keys = self.system_keys.as_mut().ok_or_else(|| {
-                refuse(refuse!("SEP keystore requires provisioned machine roots"))
-            })?;
-            let public = match keys.perform(operation, entropy) {
+                let operation = system_key::operation(message.variant(), &mut fields)?;
+                let keys = self
+                    .system_keys
+                    .as_mut()
+                    .ok_or(refuse!("SEP keystore requires provisioned machine roots"))?;
+                keys.perform(operation, entropy)
+            })();
+            let public = match result {
                 Ok(bytes) => bytes,
                 Err(reason) => {
-                    self.diagnostics.record(system_key::diagnostic(
-                        message.variant(),
-                        &mut message.fields(),
-                    ));
+                    let mut line = system_key::diagnostic(message.variant(), &mut message.fields());
+                    if user.is_some() {
+                        line.push_str(" reason=");
+                        line.push_str(reason.what());
+                    }
+                    self.diagnostics.record(line);
                     return Err(refuse(reason));
                 }
             };
