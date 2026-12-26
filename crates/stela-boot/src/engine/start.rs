@@ -120,6 +120,7 @@ fn from_disk(
             kexts: &kexts,
             adopt_ecid,
             j473: installed::J473Devices {
+                virtual_serials: true,
                 ethernet,
                 modeled_bt_hci: match bluetooth {
                     Some(stela_soc::machine::UsbBluetooth::Model) => {
