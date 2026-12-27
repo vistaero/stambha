@@ -498,7 +498,7 @@ impl KeyStore {
                     .ok_or(refuse!("SEP keystore requires provisioned machine roots"))?;
                 keys.perform(operation, entropy)
             })();
-            let public = match result {
+            let public = Zeroizing::new(match result {
                 Ok(bytes) => bytes,
                 Err(reason) => {
                     let mut line = system_key::diagnostic(message.variant(), &mut message.fields());
@@ -509,11 +509,12 @@ impl KeyStore {
                     self.diagnostics.record(line);
                     return Err(refuse(reason));
                 }
-            };
-            let mut reply_fields = (public.len() as u32).to_le_bytes().to_vec();
+            });
+            let mut reply_fields = Zeroizing::new((public.len() as u32).to_le_bytes().to_vec());
             reply_fields.extend_from_slice(&public);
-            reply_fields.resize(reply_fields.len().next_multiple_of(4), 0);
-            let reply = message.reply(&reply_fields);
+            let padded = reply_fields.len().next_multiple_of(4);
+            reply_fields.resize(padded, 0);
+            let reply = Zeroizing::new(message.reply(&reply_fields));
             payload.output(&reply).map_err(refuse)?;
             return Ok(Some(reply_frame(frame, &reply)));
         }

@@ -1186,7 +1186,7 @@ impl Keybags {
         self.find(handle).ok().map(Bag::state)
     }
 
-    /// Class C, this device only. Session binding is by negative UID. A new
+    /// Conservatively require first unlock even for class 8. Session binding is by negative UID. A new
     /// bag for the same UID must never be able to reopen an old reference.
     pub(super) fn user_reference_root(
         &self,
@@ -1204,6 +1204,12 @@ impl Keybags {
             &bag.device,
             &[
                 match kind {
+                    super::user_reference::Kind::Kyber1024 => {
+                        b"Stela user reference class 8 type 10 v1"
+                    }
+                    super::user_reference::Kind::Symmetric => {
+                        b"Stela user reference class 10 type 0 v1"
+                    }
                     super::user_reference::Kind::P256 => b"Stela user reference class 10 type 4 v1",
                     super::user_reference::Kind::P384 => b"Stela user reference class 10 type 7 v1",
                 },

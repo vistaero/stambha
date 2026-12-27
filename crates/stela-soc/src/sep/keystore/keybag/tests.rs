@@ -672,7 +672,7 @@ const UNLOCKED_SINCE_LOAD: u32 = BEEN_UNLOCKED;
 #[test]
 fn user_references_follow_the_bound_bag_and_first_unlock() {
     use super::super::user_reference::Kind;
-    for kind in [Kind::P256, Kind::P384] {
+    for kind in [Kind::Kyber1024, Kind::Symmetric, Kind::P256, Kind::P384] {
         let mut sep = Sep::new(ROOT);
         let handle = sep.create(2, SECRET);
         let saved = sep.save(2, handle);

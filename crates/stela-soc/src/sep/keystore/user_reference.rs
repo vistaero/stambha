@@ -1,5 +1,6 @@
-//! Class 10 user references. Require the bound bag after its first unlock
+//! Bag-scoped user references. Require the bound bag after its first unlock
 //! on every operation. Only unconditional rights can be granted here.
+mod sealed;
 use super::super::Entropy;
 use super::{
     Fields,
@@ -21,6 +22,8 @@ use zeroize::Zeroizing;
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub(super) enum Kind {
+    Kyber1024,
+    Symmetric,
     P256,
     P384,
 }
@@ -35,6 +38,7 @@ pub(super) enum Policy {
 
 enum Request<'a> {
     Create(Kind, Policy),
+    Sealed(sealed::Action, &'a [u8], &'a [u8]),
     Sign(&'a [u8], &'a [u8; 32]),
 }
 
@@ -91,18 +95,24 @@ fn parse(bytes: &[u8]) -> Result<Request<'_>> {
     let mut outer = Cursor(bytes);
     let mut pairs = Cursor(outer.take(17)?.value);
     outer.end()?;
-    // The context is not evidence of authorization. No access groups.
-    if field(&mut pairs, b"acmh", 4)?.len() != 16 || !field(&mut pairs, b"ag", 16)?.is_empty() {
+    // Presence of an ACM handle is not proof of authorization.
+    if field(&mut pairs, b"acmh", 4)?.len() != 16 {
         return Err(refuse!("SEP unsupported user reference scope"));
     }
-    let mut next = Cursor(Cursor(pairs.0).take(16)?.value);
-    if next.take(12)?.value == b"d" {
-        let digest = field(&mut pairs, b"d", 4)?
-            .try_into()
-            .map_err(|_| refuse!("SEP user signing requires a SHA-256 digest"))?;
-        if field(&mut pairs, b"o", 12)? != b"osgn" {
-            return Err(refuse!("SEP expected user signing operation"));
+    let next = |bytes: &'_ [u8], name: &[u8]| -> Result<bool> {
+        Ok(Cursor(Cursor(bytes).take(16)?.value).take(12)?.value == name)
+    };
+    let groups = next(pairs.0, b"ag")?;
+    if groups && !field(&mut pairs, b"ag", 16)?.is_empty() {
+        return Err(refuse!("SEP unsupported user access group"));
+    }
+    if next(pairs.0, b"d")? {
+        let data = field(&mut pairs, b"d", 4)?;
+        let external = next(pairs.0, b"ed")?;
+        if external && policy(field(&mut pairs, b"ed", 17)?)? != Policy::Default {
+            return Err(refuse!("SEP constrained operation"));
         }
+        let op = field(&mut pairs, b"o", 12)?;
         let mut rk = Cursor(pairs.take(16)?.value);
         if rk.take(12)?.value != b"rk" {
             return Err(refuse!("SEP expected user key reference"));
@@ -110,15 +120,28 @@ fn parse(bytes: &[u8]) -> Result<Request<'_>> {
         let blob = rk.take(17)?.encoded;
         rk.end()?;
         pairs.end()?;
-        return Ok(Request::Sign(blob, digest));
+        use sealed::Action;
+        return match op {
+            b"osgn" if groups && !external => Ok(Request::Sign(
+                blob,
+                data.try_into()
+                    .map_err(|_| refuse!("SEP user signing requires a SHA-256 digest"))?,
+            )),
+            b"oe" if !groups => Ok(Request::Sealed(Action::Encrypt, blob, data)),
+            b"od" if !external && groups && data.len() == 1568 => {
+                Ok(Request::Sealed(Action::Decapsulate, blob, data))
+            }
+            b"od" if !external => Ok(Request::Sealed(Action::Decrypt, blob, data)),
+            _ => Err(refuse!("SEP unsupported user reference operation")),
+        };
     }
-    if field(&mut pairs, b"bc", 2)? != [10] {
-        return Err(refuse!("SEP expected a class 10 user key"));
-    }
+    let class = field(&mut pairs, b"bc", 2)?;
     let policy = policy(field(&mut pairs, b"ed", 17)?)?;
-    let kind = match field(&mut pairs, b"kt", 2)? {
-        [4] => Kind::P256,
-        [7] if policy == Policy::Default => Kind::P384,
+    let kind = match (class, field(&mut pairs, b"kt", 2)?, groups, policy) {
+        ([10], [4], true, _) => Kind::P256,
+        ([10], [7], true, Policy::Default) => Kind::P384,
+        ([10], [0], false, Policy::Default) => Kind::Symmetric,
+        ([8], [10], true, Policy::Default) => Kind::Kyber1024,
         _ => return Err(refuse!("SEP unsupported user reference type or policy")),
     };
     if field(&mut pairs, b"o", 12)? != b"oc" {
@@ -153,6 +176,17 @@ pub(super) fn perform(
             let root = bags.user_reference_root(handle, Kind::P256)?;
             ReferenceKey::create_user(&root, policy, entropy)
         }
+        Request::Create(kind @ (Kind::Symmetric | Kind::Kyber1024), Policy::Default) => {
+            sealed::create(&*bags.user_reference_root(handle, kind)?, kind, entropy)
+        }
+        Request::Create(_, _) => Err(refuse!("SEP unsupported sealed policy")),
+        Request::Sealed(action, blob, data) => sealed::apply(
+            &*bags.user_reference_root(handle, action.kind())?,
+            action,
+            blob,
+            data,
+            entropy,
+        ),
         Request::Sign(blob, digest) => {
             let root = bags.user_reference_root(handle, Kind::P256)?;
             ReferenceKey::sign_user(&root, blob, digest)
