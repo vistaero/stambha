@@ -15,7 +15,42 @@ Esta evaluación distingue el código local en `272e3b7c6` de la imagen EFI
 que arrancó la VM. Las pruebas del repositorio no acreditan qué revisión
 exacta de cada módulo contiene una imagen instalada.
 
-## Qué funciona y dónde están los límites
+## Soporte de usuario añadido después del diagnóstico
+
+El cambio `63aa662d1` añade la creación y la firma de referencias P-256 de
+usuario de clase 10, tipo 4. La [política](src/sep/keystore/user_reference.rs)
+exige una bolsa de claves vinculada que ya se haya desbloqueado en ese arranque.
+Tras bloquear de nuevo la sesión, la clase 10 sigue disponible. El primer
+desbloqueo vuelve a ser necesario al cargar la bolsa en otro arranque.
+El modelo acepta la política predeterminada y un conjunto de permisos
+explícitos incondicionales para uso de clave privada. No traduce las
+condiciones de presencia, biometría o contraseña a permisos incondicionales.
+La referencia autentica la política, la clase y la clave pública. Su raíz
+depende del dispositivo, del usuario y de la bolsa. Las claves de usuario
+no entran en la ruta de atestación del sistema.
+
+La [prueba de macOS](../../guest/sep/CheckP256.swift) se ejecuta en una
+sesión desbloqueada con `swift CheckP256.swift`. Prueba las dos políticas,
+verifica una firma, rechaza un mensaje distinto y vuelve a firmar tras abrir
+la referencia opaca. No almacena la referencia ni necesita una cuenta de Apple.
+
+## Pruebas en Windows 11 y macOS 27.2.1
+
+Se compiló `stela-boot` en modo release para `x86_64-unknown-uefi` con
+`hosted-reims-graphics`. Se conservó la configuración de arranque J473 y el
+disco del invitado. Reims-Go ejecutó las dos imágenes con 8192 MiB de RAM.
+El ensayo de CryptoKit se ejecutó en línea mediante `swift -e`, con claves
+temporales distintas para cada política.
+
+En la primera imagen, la política predeterminada permitió crear, firmar,
+rechazar el mensaje alterado y volver a firmar tras reabrir la clave.
+Con `privateKeyUsage`, la creación devolvió `CryptoTokenKit -3`. El SEP
+registró los cinco permisos en el orden `ock, odel, osgn, oa, okd`.
+La revisión `3985c0c91` admite cualquier orden del conjunto interno y exige
+que cada permiso aparezca una sola vez. Las pruebas de `stela-soc` pasaron
+en debug y release, con 1766 aciertos, 79 omitidas y ningún fallo por modo.
+
+## Capacidades y límites de la versión inicial
 
 | Área | Evidencia disponible | Límite |
 | --- | --- | --- |
@@ -65,7 +100,7 @@ Ninguno de esos dos documentos especifica los controles internos de
 ADIProvisioningEnd en App Store. Tampoco establece que ese flujo use
 la atestación de dispositivos gestionados.
 
-## Evidencia del fallo de App Store
+## Diagnóstico inicial de App Store
 
 En la VM de prueba, `sw_vers` informó macOS **27.2.1 (26B131)**.
 El nombre de la VM hacía referencia a Tahoe. El kernel fue Darwin
@@ -176,18 +211,13 @@ El campo `ed` tenía 20 bytes en el ensayo. En los nueve rechazos anteriores
 de tipo 4 tenía 60 bytes y el motivo era un parámetro de usuario inesperado.
 Que el tipo coincida no permite equiparar las políticas ni los solicitantes.
 
-## Orden recomendado de implementación
+## Comprobaciones pendientes
 
-1. Reproducir el constructor P-256 de usuario de clase 10 y política
-   predeterminada con datos sintéticos. Completar creación, apertura y firma
-   con referencias opacas ligadas a la bolsa de claves del usuario y a la VM.
-   Probar el bloqueo previo al primer desbloqueo, una bolsa distinta, el
-   reinicio y la revocación. Mantener el rechazo de políticas desconocidas.
-   La [API pública de Apple](https://developer.apple.com/documentation/security/protecting-keys-with-the-secure-enclave)
-   permite separar las pruebas de firma de las de acuerdo de claves.
-2. Ensayar por separado las políticas adicionales que pide `ctkd` y la
-   solicitud de `secd`. No basta con admitir otro número de tipo. Verificar
-   las condiciones de uso y la autorización antes de publicar una clave.
+1. Ensayar por separado la solicitud de tipo 0 de `secd`. Verificar las
+   condiciones de uso y la autorización antes de publicar una clave.
+2. Comprobar la persistencia tras reiniciar el invitado con una referencia
+   de prueba. Los ensayos de recarga de la bolsa en Rust y la reapertura
+   en un único proceso de macOS cubren partes distintas de esa prueba.
 3. Medir por servicio, operación y resultado con marcas de tiempo monotónicas.
    Evitar `--sep-observe` en sesiones reales. El [diario detallado](src/sep/observe.rs)
    puede recoger hasta 4096 bytes del búfer de entrada. No recopilar cuerpos,
