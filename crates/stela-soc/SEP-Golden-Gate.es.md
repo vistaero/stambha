@@ -387,7 +387,7 @@ Al consultar el registro en vivo hasta las 00:15:45 se observaron líneas de las
 El filtro adicional descarta los registros fuera de ventana.
 Esto corrige los recuentos iniciales de 90 y 36 fallos de enrutamiento, que pasan a 42 y 14.
 
-### Errores de identidad virtual en Tahoe
+### Errores de identidad virtual en Golden Gate
 
 Se repitió el recuento en Terminal con log show y awk, sin leer argumentos
 privados. Se contaron entradas de nivel E de akd con categoría
@@ -414,6 +414,29 @@ ausente. Tampoco se puede deducir un rechazo de certificación a partir
 del HTTP de inicio. [Apple documenta la identidad de VM para iCloud](https://developer.apple.com/documentation/virtualization/using-icloud-with-macos-virtual-machines)
 derivada del Secure Enclave del anfitrión Apple silicon. Esa descripción
 no identifica los requisitos de ADI para App Store en este PC.
+
+### Plataforma observada en Golden Gate 27.2.1 (26B131)
+
+Ejecutar `bash guest/sep/platform.sh` en el invitado. La prueba consulta el
+sistema actual, no el nombre del directorio de Reims-Go. Los recuentos
+de clases IOKit no identifican por sí solos el paquete que las implementa.
+
+* `kern.hv_vmm_present=1`, raíz J473DEV, un AppleARMPE activo y cero
+  AppleVirtualPlatformARMPE. AppleKeyStore, AppleCredentialManager, BootPolicy
+  y AppleSEPManager tienen una instancia activa cada uno.
+* `localIdentity 1` comprueba la composición de los campos de /chosen que
+  escribe stela-loader en apply_identity. No comprueba la procedencia de
+  la clave del anfitrión, la persistencia ni la aceptación en un servidor.
+* El Info.plist de AppleVirtualPlatform.kext requiere IOPlatformExpertDevice
+  con IONameMatch AppleVirtualPlatformARM para AppleVirtualPlatformARMPE.
+  El servicio activo indica AppleARM. El perfil Mac14,3 de Stambha arranca
+  con un controlador de plataforma distinto. Cambiar solo el nombre del
+  proveedor no implementaría los dispositivos que espera el controlador.
+* El registro JSON identifica AppleVirtualPlatform.framework y la plantilla
+  `AVPIdentity: %s:%d: %@`. Los argumentos permanecen privados. En
+  [otro sistema](https://github.com/actions/runner-images/issues/10925)
+  se publicó un error explícito de búsqueda de AppleVirtualPlatformARMPE.
+  La coincidencia de categoría no confirma que sea el mismo error aquí.
 
 ## Comprobaciones pendientes
 
