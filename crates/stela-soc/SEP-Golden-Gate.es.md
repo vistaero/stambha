@@ -438,6 +438,36 @@ de clases IOKit no identifican por sí solos el paquete que las implementa.
   se publicó un error explícito de búsqueda de AppleVirtualPlatformARMPE.
   La coincidencia de categoría no confirma que sea el mismo error aquí.
 
+### Dependencias de AppleVirtualPlatform en 26B131
+
+Se consultaron las personalidades de IOKit con
+`plutil -p /System/Library/Extensions/AppleVirtualPlatform.kext/Contents/Info.plist`.
+Cada fila describe coincidencias de controladores de esta compilación.
+El manifiesto no especifica el protocolo de mensajes ni qué clases invoca ADI.
+
+| Clase | Proveedor o coincidencia | Instancias activas en J473DEV |
+| --- | --- | ---: |
+| AppleVirtualPlatformARMPE | IOPlatformExpertDevice, AppleVirtualPlatformARM | 0 |
+| AppleVirtualPlatformHostInfo | AppleVirtualPlatformARMPE | 0 |
+| AppleVirtualPlatformPCIE | AppleARMIODevice, pcie,vmapple1 | 0 |
+| AppleVirtIOPCITransport | IOPCIDevice | 0 |
+| AppleVirtualPlatformIdentityVirtioMessenger | AppleVirtIOTransport | 0 |
+| AppleVirtualPlatformIdentityService | AppleVirtualPlatformIdentityMessenger | 0 |
+| AppleVirtualPlatformProvisioningMessenger | AppleVirtIOTransport | 0 |
+| AppleVirtualPlatformProvisioningService | AppleVirtualPlatformProvisioningMessenger | 0 |
+
+El invitado tampoco registró IOPCIDevice ni AppleVirtIOTransport. El nodo
+apcie de IODeviceTree conservaba name, device_type y reg sin compatible.
+Esto concuerda con [hide_unmodeled](../stela-loader/src/devices.rs), que
+el cargador aplica antes de entregar el árbol al invitado. El controlador
+PCI del anfitrión x86 no proporciona por sí mismo un bus al SoC emulado.
+Conservar compatible sin implementar el controlador expondría registros
+sin respaldo a macOS. El perfil J473DEV sigue sin cambios.
+
+La ausencia de HostInfo y la de los servicios VirtIO son observaciones
+distintas. Ninguna demuestra qué generó los mensajes privados de AVPIdentity.
+La prueba de clases no valida transacciones, credenciales ni confianza remota.
+
 ## Comprobaciones pendientes
 
 1. Probar la desencapsulación y el ciclo de vida de un elemento temporal del llavero desde macOS.
