@@ -387,6 +387,34 @@ Al consultar el registro en vivo hasta las 00:15:45 se observaron líneas de las
 El filtro adicional descarta los registros fuera de ventana.
 Esto corrige los recuentos iniciales de 90 y 36 fallos de enrutamiento, que pasan a 42 y 14.
 
+### Errores de identidad virtual en Tahoe
+
+Se repitió el recuento en Terminal con log show y awk, sin leer argumentos
+privados. Se contaron entradas de nivel E de akd con categoría
+`[com.apple.AppleVirtualPlatform:Identity]` en formato compacto.
+
+| Intervalo local | HTTP 200 | HTTP 503 | Secuencias 200 → Start → −43004 con dos errores de identidad entre Start y End |
+| --- | ---: | ---: | ---: |
+| 27 dic 03:11:27–03:14:32 | 7 | 2 | 7 |
+| 28 dic 00:15:45–00:19:00 | 17 | 13 | 17 |
+
+En las 39 respuestas hubo cuatro entradas de identidad entre el segundo
+−45061 y la respuesta HTTP de inicio (`fourIdentityErrorsAfterRoutingPair`).
+Las 24 secuencias completas tuvieron otras dos (`identityErrorsPerTriple`).
+`outsideStartEnd` incluye las entradas previas a la respuesta y cualquier
+otra entrada fuera de un Start reconocido tras HTTP 200. La agrupación
+es temporal y puede mezclar clientes. Un 503 corta el flujo antes de End,
+por lo que no sirve de control de finalización correcta.
+
+En la muestra de las 03:12:26, akd registró ambas entradas a las .041,
+adid registró A6 y A7 a las .549 y akd registró el fallo de End a las .578.
+Los argumentos de AVPIdentity aparecen como privados. No hay un End
+correcto para comparar ni un código público que identifique la propiedad
+ausente. Tampoco se puede deducir un rechazo de certificación a partir
+del HTTP de inicio. [Apple documenta la identidad de VM para iCloud](https://developer.apple.com/documentation/virtualization/using-icloud-with-macos-virtual-machines)
+derivada del Secure Enclave del anfitrión Apple silicon. Esa descripción
+no identifica los requisitos de ADI para App Store en este PC.
+
 ## Comprobaciones pendientes
 
 1. Probar la desencapsulación y el ciclo de vida de un elemento temporal del llavero desde macOS.
