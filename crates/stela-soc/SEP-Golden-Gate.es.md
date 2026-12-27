@@ -243,10 +243,75 @@ El campo `ed` tenía 20 bytes en el ensayo. En los nueve rechazos anteriores
 de tipo 4 tenía 60 bytes y el motivo era un parámetro de usuario inesperado.
 Que el tipo coincida no permite equiparar las políticas ni los solicitantes.
 
+## Solicitudes de clase 8 y clase 10 en 26B131
+
+Con la imagen anterior, el PID del selector 43 correspondía a `ctkd` para
+la clase 8 y a `secd` para la clase 10 de tipo 0. Se compararon solicitudes
+de creación con claves temporales en la misma sesión de macOS.
+
+| API del invitado | Clase | Tipo observado |
+| --- | --- | --- |
+| Security, tipo 109, Kyber‑768, accesibilidad `dk` | 8 | 9 |
+| Security, tipo 109, Kyber‑1024, accesibilidad `dk` | 8 | 10 |
+| CryptoKit, SecureEnclave.MLKEM768, desbloqueada en este dispositivo | 9 | 13 |
+| CryptoKit, SecureEnclave.MLKEM1024, desbloqueada en este dispositivo | 9 | 14 |
+
+La [prueba de Kyber](../../guest/sep/CheckKyber.swift) solo examina la
+longitud de la parte pública. Falló en el firmware anterior. Los mensajes
+de `KyberObjCAdapter` de `identityservicesd` fueron una pista para elegir
+las pruebas. La correspondencia se verificó con los constructores locales.
+
+La implementación `d3dcf0be7` cubre clase 8 tipo 10 y clase 10 tipo 0 con
+`dacl` incondicional. La primera usa la variante Kyber‑1024 de libcrux.
+El tipo 0 se modela como referencia simétrica para proteger claves de
+elemento de 32 bytes mediante AES‑256‑GCM. Esta interpretación concuerda con
+el uso de `key_type_sym` en [SecDbKeychainItemV7](https://github.com/apple-oss-distributions/Security/blob/main/keychain/securityd/SecDbKeychainItemV7.m).
+Se exigen la bolsa vinculada y el primer desbloqueo en ambos casos. Esto
+restringe la disponibilidad de clase 8 antes del primer desbloqueo. No se
+conceden políticas condicionadas ni grupos no implementados.
+
+En Windows se probaron la encapsulación y desencapsulación, la protección
+y recuperación de claves de elemento, el rechazo de alteraciones y la
+separación por bolsa. La comprobación de cada operación desde macOS requiere
+que el invitado la solicite con un formato reconocido.
+
+La compilación UEFI con Rust 1.99.1 falló durante la optimización con
+`STATUS_INTEGER_DIVIDE_BY_ZERO`. Los scripts de libcrux activaban SIMD256
+automáticamente en x86-64. La configuración de `b7662feb5` selecciona el
+código portátil y permitió compilar con el perfil release habitual. Pasaron
+1770 pruebas del SoC, 205 de ellas del SEP, con 79 omitidas. La imagen
+`stambha-user-ky4.img` arrancó a las 03:05 CET del 27 de diciembre con
+8192 MiB. SHA-256 de la imagen
+`9ed521f5d0777a6828ce5d9e61f1e3edbaf438372dee87af56f5d3d3cd2b26dd`.
+
+Con este firmware, la prueba en línea equivalente a `CheckKyber.swift`
+devolvió `Kyber1024 public bytes 1568`. Hasta las 03:11:27 CET no aparecieron
+rechazos de `sks 0x22` ni fallos del selector 43. El alta de una referencia
+y la lectura de la parte pública son comprobaciones distintas de la
+desencapsulación de mensajes.
+
+### Resultado de App Store con el nuevo firmware
+
+El usuario confirmó el mismo error desconocido. De 03:11:27 a 03:14:32 CET,
+`akd` y `adid` registraron siete respuestas HTTP 200 al inicio, siete éxitos
+de `ADIProvisioningStart`, siete fallos de `ADIProvisioningEnd` con `-43004`,
+dos respuestas 503 al inicio y 18 fallos de `ADIGetIDMSRouting` con
+`-45061`. Estos recuentos incluyen reintentos del sistema. El puerto serie
+no mostró ningún rechazo de `sks 0x22` ni fallo del selector 43 desde el
+arranque hasta las 03:17:26. Dos fallos del selector 49 correspondían a
+`sharingd`. Se observó el comando 0x27 sin implementar junto a ellos.
+
+La traza de rechazos no confirma si `secd` solicitó el tipo 0 en esta
+sesión. Una prueba adicional de IPC sintético para `sks 0x22` completó
+creación, cifrado, recarga de la bolsa y descifrado solo tras desbloquearla
+(1771 pruebas activas en debug, 79 omitidas). No confirma el formato de
+todas las llamadas posteriores de macOS. El experimento demuestra que
+el error ADI puede ocurrir sin los rechazos investigados. No identifica
+el control que falla ni demuestra una exigencia de certificación remota.
+
 ## Comprobaciones pendientes
 
-1. Ensayar por separado la solicitud de tipo 0 de `secd`. Verificar las
-   condiciones de uso y la autorización antes de publicar una clave.
+1. Probar la desencapsulación y el ciclo de vida de un elemento temporal del llavero desde macOS.
 2. Comprobar la persistencia tras reiniciar el invitado con una referencia
    de prueba. Los ensayos de recarga de la bolsa en Rust y la reapertura
    en un único proceso de macOS cubren partes distintas de esa prueba.
