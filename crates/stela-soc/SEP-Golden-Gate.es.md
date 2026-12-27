@@ -50,6 +50,38 @@ La revisión `3985c0c91` admite cualquier orden del conjunto interno y exige
 que cada permiso aparezca una sola vez. Las pruebas de `stela-soc` pasaron
 en debug y release, con 1766 aciertos, 79 omitidas y ningún fallo por modo.
 
+La segunda imagen, `stambha-user-p256c.img`, arrancó el 27 de diciembre de
+2026 a las 02:29 CET. Su SHA-256 es
+`03477ae083c1642c46e98bb2fd30d0a2697050571ab3070b9a04076d9e47e9af`.
+
+| Control en CryptoKit | Predeterminada | `privateKeyUsage` |
+| --- | --- | --- |
+| Creación | Correcta | Correcta |
+| Firma válida para el mensaje original | Sí | Sí |
+| Firma válida para otro mensaje | No | No |
+| Segunda firma válida tras reabrir la referencia | Sí | Sí |
+
+Hasta las 02:34:37 no hubo rechazos del constructor de clase 10, tipo 4.
+Aparecieron nueve de clase 8, tipo 10, antes de pedir la prueba de App Store.
+No se ha establecido una relación de estas solicitudes con ADI.
+
+### Repetición del intento de App Store
+
+El usuario volvió a recibir el error desconocido. Entre las 02:34:38 y las
+02:37:51 CET del 27 de diciembre de 2026, el registro unificado filtrado
+por `akd` y `adid` mostró 12 respuestas HTTP 200 al inicio, 12 éxitos de
+`ADIProvisioningStart` y 12 fallos de `ADIProvisioningEnd` con `-43004`.
+También hubo siete respuestas 503 al inicio y 38 fallos de
+`ADIGetIDMSRouting` con `-45061`. Son eventos del sistema, incluidos posibles
+reintentos automáticos. Los intervalos de las dos mediciones son distintos.
+
+Desde el arranque hasta el fin de esa ventana solo se observaron 15 rechazos
+`sks 0x22` de clase 8, tipo 10. Después de la ventana hubo también solicitudes
+rechazadas de clase 10, tipo 0. Ninguna corresponde a la clase 10, tipo 4.
+La reparación de la firma P-256 local es insuficiente para resolver el error.
+Los resultados no identifican la comprobación que falla en ADI, ni demuestran
+un rechazo de certificados por el servidor. No se modificó la autenticación.
+
 ## Capacidades y límites de la versión inicial
 
 | Área | Evidencia disponible | Límite |
