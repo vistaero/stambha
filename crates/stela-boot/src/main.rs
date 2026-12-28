@@ -338,6 +338,10 @@ fn main() -> Status {
     status::done("");
     status::begin("Reading Stambha's settings");
     let (mut volume, mut firmware_root) = firmware::volume().unwrap_or_else(|e| output::fatal(e));
+    #[cfg(feature = "vma2-probe")]
+    if let Err(e) = payload::probe_vma2(&mut firmware_root) {
+        output::arguments(format_args!("STELA VMA2 probe unavailable: {e:?}\n"));
+    }
     let host_firmware =
         host_firmware::read(&mut firmware_root).unwrap_or_else(|e| output::fatal(e));
     drop(firmware_root);

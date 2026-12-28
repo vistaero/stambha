@@ -6,6 +6,8 @@ use super::{Backend, Error, Function, Result, address};
 pub mod probe;
 #[cfg(any(test, feature = "j473-pcie"))]
 pub mod j473;
+#[cfg(any(test, feature = "vma2-pcie"))]
+pub mod vma2;
 use stela_contracts::{
     dma::Port,
     interrupt::{AicInput, InterruptSink, Wire},

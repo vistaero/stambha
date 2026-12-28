@@ -668,6 +668,59 @@ de ocho minutos incluían -43004. Son líneas de registro, no un recuento
 de intentos de inicio de sesión. No se atribuye el fallo a una condición
 de certificación ni a la falta del transporte solo por esta coincidencia.
 
+### VMA2 y PCI directo en Golden Gate (imagen 12)
+
+El BuildManifest de 26B131 describe vma2macosap con chip 0xFE00 y placa
+0x20. Su árbol declara VirtualMac2,1 y AppleVirtualPlatformARM, 32 nodos
+de CPU antes de la preparación, PSCI y un GICv3. No contiene el puerto
+apcie, los DART PCIe o el AIC de J473DEV. El [controlador VMA2](src/virtio_pci/bridge/vma2.rs)
+valida el árbol y traduce las direcciones de arm-io a direcciones físicas.
+Se contrastaron ECAM y el distribuidor con el
+[modelo VMApple de QEMU](https://github.com/qemu/qemu/blob/master/hw/vmapple/vmapple.c).
+La longitud de la ventana PCI se toma del árbol local de 26B131.
+
+| Recurso | Base física | Tamaño |
+|---|---:|---:|
+| Distribuidor GIC | 0x10000000 | 0x10000 |
+| Redistribuidores GIC | 0x10010000 | 0x400000 |
+| Marco MSI | 0x1fff0000 | 0x10000 |
+| ECAM | 0x40000000 | 0x10000000 |
+| Memoria PCI | 0x50000000 | 0x2fff0000 |
+
+Para repetir la prueba, extraer el contenido dtre descomprimido de
+`Firmware/all_flash/DeviceTree.vma2macosap.im4p` del IPSW local. En esta
+compilación el ADT ocupa 61212 bytes. Guardarlo en `EFI/stela/vma2.adt`
+del medio de ensayo, sin cambiar la ruta de arranque del sistema instalado.
+Asignar a `STELA_TEST_VMA2_ADT` la ruta local del ADT para que las pruebas
+usen también el árbol real además del sintético.
+
+```sh
+cargo test --locked --release -p stela-soc --lib virtio_pci --features j473-pcie,vma2-pcie
+cargo build --locked --release --manifest-path crates/stela-boot/Cargo.toml --target x86_64-unknown-uefi --features hosted-reims-graphics,j473-pcie,vma2-probe
+```
+
+Pasaron 16 pruebas. En la VM de 8 GiB, UEFI informó
+`STELA VMA2 isolated ECAM=0x40000000 GICD=0x10000000 PCI+VirtIO+INTx Ok(())`.
+La autoprueba enumera una función en 00:00.0, asigna BAR0, programa la
+cola mediante accesos de 64 bits, comprueba la respuesta local y observa
+la activación y retirada de INTA (INTID 64) en la salida del dispositivo.
+Solo usa un bus y RAM privados. No entrega la interrupción a una CPU.
+
+El lector de placas físicas `stela_soc_data::board::board` rechazó ese
+ADT original por falta de `/product/product-soc-name`. Su tipo Board
+también presupone UART Samsung, watchdog y AIC. Hace falta una ruta
+de arranque para el conjunto VMA2 que conecte GICv3, PSCI, PL011,
+almacenamiento virtual y la selección del núcleo correspondiente.
+El arranque posterior a la autoprueba sigue siendo J473DEV con mac14g.
+La imagen no sustituye el núcleo ni la identidad instalada.
+
+En el escritorio, `sysctl hw.model kern.uuid` confirmó Mac14,3 y el mismo
+UUID de mac14g. IORegistry contó cero instancias de AppleVirtIOTransport.
+La consulta de akd con `log show --last boot --info` encontró siete líneas
+ADIProvisioningEnd con -43004, de 17:45:12 a 17:45:44 el 28 de diciembre.
+No se introdujeron credenciales del App Store. El resultado corresponde
+a J473DEV y deja pendiente la comprobación bajo un núcleo VMA2.
+
 ## Comprobaciones pendientes
 
 1. Probar la desencapsulación y el ciclo de vida de un elemento temporal del llavero desde macOS.

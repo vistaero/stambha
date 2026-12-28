@@ -210,3 +210,74 @@ pub fn identity_round_trip() -> Result<()> {
 fn j473_translated_identity_queue() {
     assert_eq!(identity_round_trip(), Ok(()));
 }
+
+/// Direct VMA2 PCI transaction on a private bus. The DMA owner rejects
+/// every address outside the scratch page. No installed guest is modified.
+#[cfg(any(test, feature = "vma2-pcie"))]
+pub fn vma2_round_trip(map: super::vma2::Platform) -> Result<()> {
+    use super::vma2::Host;
+    use stela_contracts::{
+        bus::{Bus, Width::*},
+        dma::Physical,
+    };
+    let mut bus = Bus::new();
+    let id = map.install(&mut bus, Some(7)).map_err(|_| Error::Access)?;
+    let mut ram = Scratch(vec![0; PAGE]);
+    for (pos, offset, len, flags) in [(0, 192, 8, 1), (16, 256, 40, 2)] {
+        ram.0[pos..pos + 8].copy_from_slice(&(RAM + offset).to_le_bytes());
+        ram.0[pos + 8] = len;
+        ram.0[pos + 12] = flags;
+        ram.0[pos + 14] = 1;
+    }
+    ram.0[66] = 1;
+    ram.0[192..200].copy_from_slice(b"SVID\x01\0\0\0");
+    let mut latch = InterruptLatch::new();
+    let a = &mut Access::new(0, 0, &mut latch);
+    let c = map.ecam;
+    let bar = map.mmio + 0x4000;
+    if bus.read(c, Word, a) != Ok(0x1a0c106b)
+        || bus.read(c + 0x1000, Word, a) != Ok(u32::MAX as u64)
+        || bus.read(c + 0x100000, Word, a) != Ok(u32::MAX as u64)
+    {
+        return Err(Error::Access);
+    }
+    for (addr, w, v) in [
+        (c + 16, Word, map.pci_base + 0x4000),
+        (c + 4, Half, 6),
+        (bar + 20, Byte, 1),
+        (bar + 20, Byte, 3),
+        (bar + 8, Word, 1),
+        (bar + 12, Word, 1),
+        (bar + 20, Byte, 11),
+        (bar + 24, Half, 2),
+        (bar + 32, Double, RAM),
+        (bar + 40, Double, RAM + 64),
+        (bar + 48, Double, RAM + 128),
+        (bar + 28, Half, 1),
+        (bar + 20, Byte, 15),
+        (bar + 256, Half, 0),
+    ] {
+        bus.write(addr, w, v, a).map_err(|_| Error::Access)?;
+    }
+    let host = bus.device_mut::<Host>(id).ok_or(Error::State)?;
+    let mut port = Port {
+        memory: &mut ram,
+        iommu: &mut Physical,
+        stream: 0,
+        access: a,
+    };
+    if host.service(&mut port)? != 1
+        || host.service(&mut port)? != 0
+        || host.intx() != (64, true)
+        || bus.read(bar + 512, Byte, a) != Ok(1)
+        || bus.device::<Host>(id).ok_or(Error::State)?.intx() != (64, false)
+        || ram.0[130] != 1
+        || ram.0[136] != 40
+        || ram.0[256..264] != ram.0[192..200]
+        || ram.0[264..296] == [0; 32]
+        || !latch.take_aic_inputs().is_empty()
+    {
+        return Err(Error::Queue);
+    }
+    Ok(())
+}

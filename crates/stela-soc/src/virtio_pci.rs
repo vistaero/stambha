@@ -5,7 +5,7 @@
 
 use core::ops::Range;
 pub mod bridge;
-#[cfg(any(test, feature = "j473-pcie"))]
+#[cfg(any(test, feature = "j473-pcie", feature = "vma2-pcie"))]
 mod live;
 
 #[cfg(test)]
