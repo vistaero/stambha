@@ -1,6 +1,38 @@
 use super::*;
 
 #[test]
+fn bridge_refuses_wrong_stream_and_stops_after_dma_failure() -> Result<()> {
+    use stela_contracts::{
+        bus::Access,
+        dma::{Physical, Port, test_support::Ram},
+        interrupt::{AicInput, InterruptLatch},
+    };
+    let (mut f, _) = fixture()?;
+    f.config_write(16, 4, 0x8000)?;
+    let line = AicInput::new(0, 7);
+    let mut root = bridge::Root::new(f, Echo, line, 1, 0x1000)?;
+    let mut latch = InterruptLatch::new();
+    let mut access = Access::new(0, 0, &mut latch);
+    let mut ram = Ram::new(0x1000, 256);
+    let mut port = Port {
+        access: &mut access,
+        stream: 2,
+        memory: &mut ram,
+        iommu: &mut Physical,
+    };
+    assert_eq!(root.mmio(0x8100, 2, Some(0), &mut port), Err(Error::State));
+    assert_eq!(root.mmio(0x8200, 1, None, &mut port)?, 0);
+    port.stream = 1;
+    assert_eq!(root.mmio(0x8100, 2, Some(0), &mut port), Err(Error::Dma));
+    assert_eq!(root.mmio(0x8100, 2, Some(0), &mut port), Err(Error::State));
+    assert_eq!(root.mmio(0x8014, 1, None, &mut port)?, 15 | 64);
+    root.mmio(0x8014, 1, Some(0), &mut port)?;
+    assert_eq!(root.mmio(0x8014, 1, None, &mut port)?, 0);
+    assert_eq!(latch.take_aic_inputs(), [(line, true), (line, false)]);
+    Ok(())
+}
+
+#[test]
 fn bar_decode_and_bus_master_are_independent() -> Result<()> {
     let (mut f, mut m) = fixture()?;
     assert_eq!(f.decode(0, 4), None);

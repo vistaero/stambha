@@ -478,19 +478,44 @@ de lectura seguido de uno de escritura por petición. Los accesos DMA
 requieren una ventana ya traducida y exclusiva. El eco de prueba solo
 existe en los [tests](src/virtio_pci/tests.rs).
 
-La máquina J473DEV no instancia esta función. Faltan el puente de PCIe
-del invitado, el encaminamiento de interrupciones y la traducción DMA del
-bus. Las coincidencias del Info.plist no especifican las colas, los
+El [puente de prueba](src/virtio_pci/bridge.rs) admite una función en
+00:00.0, configuración ECAM, acceso por BAR0 y una línea INTx dedicada.
+El puerto DMA de Stambha traduce una ventana exclusiva de 4096 bytes por
+flujo. El productor debe permanecer detenido durante la transferencia.
+El puente comprueba los permisos, publica el índice de completados al
+final y exige reiniciar el dispositivo si la operación falla.
+
+La opción de firmware `virtio-pci-probe` ejecuta una
+[autoprueba aislada](src/virtio_pci/bridge/probe.rs) tras inicializar el
+asignador. El modelo DART T8110 recorre dos niveles de tablas en el flujo
+1. La dirección de E/S 0x02004000 se traduce a 0x800008000 de la RAM de
+ensayo. El dispositivo recibe cuatro bytes y contesta otros cuatro. El
+ensayo comprueba el anillo de completados y los dos flancos en la entrada
+del registro de interrupciones de Stambha. La línea y las direcciones
+solo pertenecen al ensayo. No se toca la memoria de macOS.
+
+El perfil J473DEV aún no publica esta función en el árbol de dispositivos.
+Queda modelar el controlador de puerto de la placa, sus registros de
+energía y enlace, las ventanas salientes y el mapa de flujos y líneas
+reales. Las coincidencias del Info.plist no especifican las colas, los
 mensajes, los estados de error ni la autoridad que respalda cada servicio.
 No se anuncian servicios de identidad o aprovisionamiento a macOS.
 
 Para repetir el ensayo independiente desde la raíz en Windows:
 
 ```powershell
-rustc --edition 2024 --test crates/stela-soc/src/virtio_pci.rs -o target/virtio-pci-tests.exe
-& .\target\virtio-pci-tests.exe
+cargo test --locked --release -p stela-soc --lib virtio_pci
 cargo check --locked -p stela-soc --no-default-features --target x86_64-unknown-uefi
+cargo build --locked --release --manifest-path crates/stela-boot/Cargo.toml --target x86_64-unknown-uefi --features hosted-reims-graphics,virtio-pci-probe
 ```
+
+En Windows 11 pasaron las siete pruebas de `virtio_pci`, incluido el
+rechazo de un flujo incorrecto y el bloqueo tras un fallo de DMA.
+El 28 de diciembre, la VM de Golden Gate arrancó con 8192 MiB y la
+imagen `stambha-pci-probe-v1.img`. Antes de Darwin 27.2.0 se registró
+`STELA PCI PROBE isolated ECAM+DART+VirtIO+INTx Ok(())`. Este resultado
+solo valida la ruta de ensayo en UEFI. No acredita enumeración PCI en
+IOKit, entrega de una IRQ a XNU ni cambios en el aprovisionamiento ADI.
 
 ## Comprobaciones pendientes
 

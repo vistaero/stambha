@@ -300,6 +300,11 @@ fn main() -> Status {
         native_memory::initialize(heap.as_ptr() as usize, heap.as_ptr() as u64, heap_bytes, 0)
     };
     status::set_clock(firmware::tsc_hz());
+    #[cfg(feature = "virtio-pci-probe")]
+    output::arguments(format_args!(
+        "STELA PCI PROBE isolated ECAM+DART+VirtIO+INTx {:?}\n",
+        stela_soc::virtio_pci::bridge::probe::run()
+    ));
     firmware::start_ticker();
     // A stop the USB's log cannot keep leaves its record in the firmware.
     stop_record::arm(stop_record::Services::capture(), None);

@@ -4,6 +4,7 @@
 //! No function is installed by default. No Apple protocol is assumed.
 
 use core::ops::Range;
+pub mod bridge;
 
 #[cfg(test)]
 #[path = "virtio_pci/tests.rs"]
