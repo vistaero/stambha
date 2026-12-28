@@ -543,7 +543,7 @@ de memoria de 32 bits desde 0x6c0000000 hacia 0xc0000000 en PCI. Los
 registros de ajuste sin semántica conocida conservan los bits escritos.
 No se simulan las características eléctricas del enlace.
 
-La función permite comprobar la enumeración y los registros comunes.
+Hasta la imagen 10, la función permite comprobar la enumeración y los registros comunes.
 No hay backend de servicio ni cola conectada a la RAM del invitado.
 Las transacciones de datos por DART siguen limitadas al ensayo privado.
 El registro serie cuenta accesos por dirección y sentido sin contenido.
@@ -619,6 +619,54 @@ vendor-id y device-id corroboró los identificadores independientemente
 del nombre del nodo. Esto valida la enumeración. Quedan fuera del ensayo
 el enlace de un controlador de servicio, la transferencia de datos con
 el invitado y el aprovisionamiento ADI.
+
+### Cola de identidad local en J473DEV (imagen 11)
+
+Con `j473-pcie`, la imagen 11 sustituye la función de ensayo 1af4:107f
+por la función PCI 106b:1a0c indicada en IOPCIPrimaryMatch e
+IOVirtIOPrimaryMatch de AppleVirtualPlatformIdentityVirtioMessenger
+y su transporte en 26B131. Aprovisionamiento tiene otra coincidencia,
+106b:1a11, que aquí no se publica. Los identificadores seleccionan
+controladores y no contienen credenciales.
+
+La [cola dividida](src/virtio_pci/live.rs) admite hasta 64 descriptores
+y 4096 bytes por sentido y petición. Se requiere una sola entrada RID2SID
+válida para el solicitante, bus mastering habilitado y traducción en el
+DART del puerto 0. La tabla y las señales INTx siguen el modelo de
+[pcie-apple.c](https://github.com/torvalds/linux/blob/master/drivers/pci/controller/pcie-apple.c).
+El dispositivo publica el índice de completados al final. Un fallo de DMA
+requiere restablecer la función. La autoprueba UEFI usa la misma ruta
+con memoria privada, una identidad de prueba y una respuesta fragmentada.
+
+El protocolo local de Stambha reconoce los ocho bytes 53 56 49 44 01 00
+00 00 y devuelve esa cabecera y 32 bytes de SHA-256 sobre el dominio
+`stambha/local-platform/v1` terminado en cero y el ECID virtual en little
+endian. Solo identifica instalaciones con ECID propio y distinto de cero.
+Clonar ese valor repite el identificador. No es secreto ni prueba posesión
+de claves. Una petición desconocida, un ECID ausente o un búfer insuficiente
+producen una respuesta de longitud cero. No se conoce una correspondencia
+de este mensaje local con el protocolo de Apple.
+
+En Windows pasaron las 13 pruebas de virtio_pci con j473-pcie. En la VM
+de 8 GiB con una capa QCOW2 nueva, el firmware indicó
+`STELA J473 isolated identity queue Ok(())`. Golden Gate llegó al escritorio.
+IORegistry mostró pci106b,1a0c con 4096 bytes asignados y sin transporte
+VirtIO asociado. No se observó tráfico de identidad del invitado.
+
+En el IPSW UniversalMac 27.2.1 26B131, BuildManifest.plist asigna
+kernelcache.release.mac14g a j473ap y kernelcache.release.vma2 a
+vma2macosap. Al enumerar LC_FILESET_ENTRY, mac14g tenía 349 entradas y
+carecía de com.apple.driver.AppleVirtIO y com.apple.driver.AppleVirtualPlatform.
+Ambos paquetes figuraban entre las 216 entradas de vma2. Los UUID de
+`sysctl kern.uuid` y de AppleT8112PCIe en `kmutil showloaded` coincidieron
+con los de mac14g. Los dos paquetes ausentes tampoco aparecían cargados
+en la VM, aunque sus manifiestos estaban en /System/Library/Extensions.
+
+El 28 de diciembre, entre las 17:21:45 y las 17:23:57 del invitado,
+las diez últimas líneas ADIProvisioningEnd de akd y adid en la consulta
+de ocho minutos incluían -43004. Son líneas de registro, no un recuento
+de intentos de inicio de sesión. No se atribuye el fallo a una condición
+de certificación ni a la falta del transporte solo por esta coincidencia.
 
 ## Comprobaciones pendientes
 

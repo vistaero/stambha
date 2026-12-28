@@ -1,6 +1,54 @@
 use super::*;
 
 #[test]
+fn local_identity_is_scoped_and_rejects_foreign_messages() -> Result<()> {
+    let query = b"SVID\x01\0\0\0";
+    let mut reply = [0; 40];
+    assert_eq!(live::Identity(None).exchange(query, &mut reply)?, 0);
+    assert_eq!(live::Identity(Some(0)).exchange(query, &mut reply)?, 0);
+    let mut vm = live::Identity(Some(123));
+    assert_eq!(vm.exchange(b"unknown", &mut reply)?, 0);
+    assert_eq!(vm.exchange(query, &mut reply[..39])?, 0);
+    assert_eq!(reply, [0; 40]);
+    assert_eq!(vm.exchange(query, &mut reply)?, 40);
+    let first = reply;
+    assert_eq!(vm.exchange(query, &mut reply)?, 40);
+    assert_eq!(first, reply);
+    live::Identity(Some(124)).exchange(query, &mut reply)?;
+    assert_ne!(first, reply);
+    Ok(())
+}
+
+#[test]
+fn live_dma_rejects_cycles_ring_alias_and_missing_output_mapping() -> Result<()> {
+    use stela_contracts::{
+        bus::Access,
+        dma::{Physical, Port, test_support::Ram},
+        interrupt::InterruptLatch,
+    };
+    for (flags, addr) in [(1, 0x10d0u64), (2, 0x1080), (2, 0x1100)] {
+        let (mut f, mut bytes) = fixture()?;
+        bytes[28] = flags;
+        bytes[16..24].copy_from_slice(&addr.to_le_bytes());
+        let mut latch = InterruptLatch::new();
+        let mut access = Access::new(0, 0, &mut latch);
+        let mut ram = Ram::new(0x1000, 256);
+        let mut port = Port {
+            access: &mut access,
+            stream: 1,
+            memory: &mut ram,
+            iommu: &mut Physical,
+        };
+        port.write(0x1000, &bytes).unwrap();
+        assert!(f.service_dma(&mut port, &mut Echo).is_err());
+        port.read(0x1000, &mut bytes).unwrap();
+        assert_eq!(word(&bytes, 130), 0);
+        assert!(!f.interrupt());
+    }
+    Ok(())
+}
+
+#[test]
 fn j473_link_event_pending_masked_then_acknowledged_on_aic() {
     use stela_contracts::{
         bus::{Access, Bus, Width::*},

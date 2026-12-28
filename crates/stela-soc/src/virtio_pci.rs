@@ -5,6 +5,8 @@
 
 use core::ops::Range;
 pub mod bridge;
+#[cfg(any(test, feature = "j473-pcie"))]
+mod live;
 
 #[cfg(test)]
 #[path = "virtio_pci/tests.rs"]

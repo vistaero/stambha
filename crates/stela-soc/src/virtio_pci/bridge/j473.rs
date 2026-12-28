@@ -3,8 +3,14 @@
 //! and arch/arm64/boot/dts/apple/t8112.dtsi. Only port 0 has a link partner.
 //! Uncharacterized tuning registers in the declared controller banks retain
 //! written bits for this experiment. They do not model analog PHY behavior.
-use super::{Backend, Error, Function, Root};
+use super::super::live::Identity;
+use super::{Error, Function};
+use crate::dart::Dart;
 use alloc::{boxed::Box, collections::BTreeMap};
+use stela_contracts::{
+    bus::DeviceId,
+    dma::{Memory, Port},
+};
 use stela_contracts::{
     bus::{Access, AdvancePolicy, Bus, Direction, MapError, MmioDevice, MmioError, Width},
     interrupt::{AicInput, Wire},
@@ -45,17 +51,12 @@ pub fn matches(reg: &[u8], irqs: &[u8]) -> bool {
                 .collect::<alloc::vec::Vec<_>>()
 }
 
-struct Enumeration;
-impl Backend for Enumeration {
-    fn exchange(&mut self, _: &[u8], _: &mut [u8]) -> super::Result<usize> {
-        Err(Error::Backend)
-    }
-}
-
-struct Controller {
+pub(crate) struct Controller {
     port: [u8; 256],
     regs: BTreeMap<u64, u32>,
-    endpoint: Root<Enumeration>,
+    endpoint: Function,
+    identity: Identity,
+    pending: bool,
     trace: fn(u64, bool),
     remaining: usize,
     previous: Option<(u64, bool)>,
@@ -64,6 +65,14 @@ struct Controller {
 }
 
 pub fn install(bus: &mut Bus, trace: fn(u64, bool)) -> Result<(), MapError> {
+    mount(bus, trace, None).map(|_| ())
+}
+
+pub(crate) fn mount(
+    bus: &mut Bus,
+    trace: fn(u64, bool),
+    identity: Option<Option<u64>>,
+) -> Result<DeviceId, MapError> {
     // Only the ECAM and outbound aperture require exclusive ownership.
     // Auxiliary register ranges can contain pre-installed board devices.
     for &(base, size) in BANKS {
@@ -96,15 +105,11 @@ pub fn install(bus: &mut Bus, trace: fn(u64, bool)) -> Result<(), MapError> {
         p[0x52] = 0x11;
         p[0x53] = 0x20;
     }
-    // Test function only. No disk, network or identity service is advertised.
-    let endpoint = Root::new(
-        Function::new(63).expect("valid type"),
-        Enumeration,
-        AicInput::new(0, 781),
-        0,
-        0,
-    )
-    .expect("aligned");
+    let mut endpoint = Function::new(63).expect("valid type");
+    if identity.is_some() {
+        // IO(VirtIO|PCI)PrimaryMatch in Golden Gate 26B131.
+        endpoint.config[..4].copy_from_slice(&0x1a0c106bu32.to_le_bytes());
+    }
     let mut regs = BTreeMap::new();
     for (offset, value) in [
         (0x24, 1),
@@ -130,6 +135,8 @@ pub fn install(bus: &mut Bus, trace: fn(u64, bool)) -> Result<(), MapError> {
         port,
         regs,
         endpoint,
+        identity: Identity(identity.flatten()),
+        pending: false,
         trace,
         remaining: 480,
         link_irq: false,
@@ -145,14 +152,59 @@ pub fn install(bus: &mut Bus, trace: fn(u64, bool)) -> Result<(), MapError> {
             return Err(e);
         }
     }
-    Ok(())
+    Ok(id)
 }
 
 impl Controller {
+    pub(crate) fn pending(&self) -> bool {
+        self.pending
+    }
+    fn stream(&self) -> Option<usize> {
+        let bus = self.port[0x19];
+        if bus == 0
+            || bus > self.port[0x1a]
+            || self.port[4] & 4 == 0
+            || self.regs.get(&(PORT + 0x208)) != Some(&1)
+        {
+            return None;
+        }
+        let rid = u32::from(bus) << 8;
+        let mut entries = (0..64)
+            .filter_map(|i| self.regs.get(&(PORT + 0x828 + 4 * i)))
+            .filter(|&&e| e & 0x8000ffff == 0x80000000 | rid);
+        let sid = (entries.next()? >> 16) & 0x7fff;
+        entries.next().is_none().then_some(sid as usize)
+    }
+
+    pub(crate) fn pump(&mut self, dart: &mut Dart, memory: &mut dyn Memory, a: &mut Access<'_>) {
+        if !core::mem::take(&mut self.pending) {
+            return;
+        }
+        let result = if let Some(stream) = self.stream().filter(|&s| dart.translates(s)) {
+            let mut port = Port {
+                memory,
+                iommu: dart,
+                stream,
+                access: a,
+            };
+            self.endpoint.service_dma(&mut port, &mut self.identity)
+        } else {
+            *self.regs.entry(PORT + 0x100).or_default() |= 1 << 22;
+            Err(Error::Dma)
+        };
+        if result.is_err() {
+            self.endpoint.common[20] |= 64;
+            self.endpoint.isr |= 2;
+        }
+        self.update_irq(a);
+    }
+
     // The port control IRQ is separate from the endpoint's MSI vectors.
     // Pending events survive masking and are acknowledged by writing ones.
     fn update_irq(&mut self, a: &mut Access<'_>) {
-        let pending = self.regs.get(&(PORT + 0x100)).copied().unwrap_or(0);
+        let state = self.regs.entry(PORT + 0x100).or_default();
+        *state = (*state & !1) | u32::from(self.endpoint.interrupt());
+        let pending = *state;
         let level = pending & !self.regs[&(PORT + 0x104)] != 0;
         if self.link_irq != level {
             self.link_irq = level;
@@ -192,17 +244,27 @@ impl Controller {
             {
                 return Ok(w.mask());
             }
-            let f = &mut self.endpoint.function;
+            let f = &mut self.endpoint;
             let Some(off) = f.decode(pci, width) else {
                 return Ok(w.mask());
             };
             if let Some(v) = write {
-                if f.bar_write(off, width, v as u32)? {
-                    return Err(Error::Backend);
+                match f.bar_write(off, width, v as u32) {
+                    Ok(true) => self.pending = true,
+                    Ok(false) if off == 20 && v == 0 => self.pending = false,
+                    Ok(false) => (),
+                    Err(_) => {
+                        f.common[20] |= 64;
+                        f.isr |= 2;
+                        self.pending = false;
+                    }
                 }
+                self.update_irq(a);
                 return Ok(0);
             }
-            return f.bar_read(off, width).map(u64::from);
+            let value = f.bar_read(off, width).unwrap_or(0);
+            self.update_irq(a);
+            return Ok(u64::from(value));
         }
         if pa >= ECAM {
             let addr = (pa - ECAM) as usize;
@@ -219,10 +281,19 @@ impl Controller {
                     self.seen_endpoint = true;
                     (self.trace)(pa, write.is_some());
                 }
-                return self
-                    .endpoint
-                    .ecam(addr & 0xfffff, width, write.map(|v| v as u32), a.interrupts)
-                    .map(u64::from);
+                if addr & 0xff000 != 0 {
+                    return Ok(w.mask());
+                }
+                let off = addr & 4095;
+                if off >= 256 {
+                    return Ok(0);
+                }
+                if let Some(v) = write {
+                    self.endpoint.config_write(off, width, v as u32)?;
+                    self.update_irq(a);
+                    return Ok(0);
+                }
+                return self.endpoint.config_read(off, width).map(u64::from);
             }
             if addr >= 4096 {
                 return Ok(w.mask());

@@ -1318,7 +1318,7 @@ fn run_guest(boot: Boot<'_>, mut host: OpenedHost, mut storage: Storage) -> ! {
                     p.name(),
                     "name" | "device_type" | "AAPL,unit-string" | "#address-cells" | "#size-cells"
                 ));
-                slot.set_property("name", b"pci1af4,107f\0".to_vec())
+                slot.set_property("name", b"pci106b,1a0c\0".to_vec())
                     .unwrap_or_else(|e| output::fatal(e));
             }
         }
@@ -1409,10 +1409,10 @@ fn run_guest(boot: Boot<'_>, mut host: OpenedHost, mut storage: Storage) -> ! {
     );
     #[cfg(feature = "j473-pcie")]
     if pcie {
-        devices.install_j473_pcie(|pa, write| {
+        devices.install_j473_pcie(options.ecid, |pa, write| {
             output::arguments(format_args!("APCIE {} {pa:#x}\n", if write { "W" } else { "R" }));
         }).unwrap_or_else(|e| output::fatal(format_args!("J473 PCIe placement {e:?}")));
-        output::arguments(format_args!("J473 PCIe ECAM 0x690000000 port0 VirtIO enumeration only\n"));
+        output::arguments(format_args!("J473 PCIe ECAM 0x690000000 port0 VirtIO local identity\n"));
     }
     if let Some((mut transport, (apertures, vector))) = hosted_reims.zip(reims) {
         let fixed_reims_host = direct_reims_region.then_some(handoff.hosted_reims_region.physical);

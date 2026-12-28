@@ -122,3 +122,91 @@ pub fn run() -> Result<()> {
 fn firmware_round_trip() {
     assert_eq!(run(), Ok(()));
 }
+
+/// Exercise the same ECAM, doorbell, translated queues and INTx as the VM,
+/// against a private DART and disposable RAM, never the installed disk.
+#[cfg(any(test, feature = "j473-pcie"))]
+pub fn identity_round_trip() -> Result<()> {
+    use alloc::boxed::Box;
+    use stela_contracts::bus::{Bus, Width::*};
+    let mut ram = Scratch(vec![0; 3 * PAGE]);
+    for (offset, entry) in [
+        (8, ((RAM + 0x4000) >> 4) | 1),
+        (PAGE + 8, ((RAM + 0x8000) >> 4) | 1 | (0xfff << 40)),
+    ] {
+        ram.0[offset..offset + 8].copy_from_slice(&entry.to_le_bytes());
+    }
+    let b = &mut ram.0[2 * PAGE..];
+    for (i, (off, len, flags)) in [(192, 4, 1), (196, 4, 1), (4096, 8, 3), (8192, 32, 2)]
+        .into_iter()
+        .enumerate()
+    {
+        let pos = i * 16;
+        b[pos..pos + 8].copy_from_slice(&(IO + off).to_le_bytes());
+        b[pos + 8] = len;
+        b[pos + 12] = flags;
+        b[pos + 14] = i as u8 + 1;
+    }
+    b[66] = 1;
+    b[192..200].copy_from_slice(b"SVID\x01\0\0\0");
+    let mut bus = Bus::new();
+    let id = super::j473::mount(&mut bus, |_, _| {}, Some(Some(7))).map_err(|_| Error::Access)?;
+    let dart = bus.add(Box::new(Dart::new(16, None)));
+    let mut latch = InterruptLatch::new();
+    let a = &mut Access::new(0, 0, &mut latch);
+    let ecam = 0x6_9010_0000;
+    let bar = 0x6_c000_4000;
+    let port = 0x6_8100_0000;
+    if bus.read(ecam, Word, a) != Ok(0x1a0c106b) {
+        return Err(Error::Access);
+    }
+    for (addr, w, x) in [
+        (port + 0x828, Word, 0x80010100),
+        (port + 0x104, Word, 0xfffffffe),
+        (ecam + 16, Word, 0xc0004000),
+        (ecam + 4, Half, 6),
+        (bar + 20, Byte, 1),
+        (bar + 20, Byte, 3),
+        (bar + 8, Word, 1),
+        (bar + 12, Word, 1),
+        (bar + 20, Byte, 11),
+        (bar + 24, Half, 4),
+        (bar + 32, Word, IO),
+        (bar + 40, Word, IO + 64),
+        (bar + 48, Word, IO + 128),
+        (bar + 28, Half, 1),
+        (bar + 20, Byte, 15),
+        (bar + 256, Half, 0),
+    ] {
+        bus.write(addr, w, x, a).map_err(|_| Error::Access)?;
+    }
+    let (ctrl, dart) = bus
+        .pair_mut::<super::j473::Controller, Dart>(id, dart)
+        .ok_or(Error::Dma)?;
+    for (off, v) in [(0xc00, 2), (0x1004, 1), (0x1404, (RAM >> 14) << 2 | 1)] {
+        dart.write(off, Word, v, a).map_err(|_| Error::Dma)?;
+    }
+    ctrl.pump(dart, &mut ram, a);
+    let b = &ram.0[2 * PAGE..];
+    let mut expected = [0; 40];
+    super::super::live::Identity(Some(7)).exchange(&b[192..200], &mut expected)?;
+    if b[130] != 1
+        || b[136] != 40
+        || b[4096..4104] != expected[..8]
+        || b[8192..8224] != expected[8..]
+        || bus.read(bar + 512, Byte, a) != Ok(1)
+        || latch.take_aic_inputs()
+            != [
+                (AicInput::new(0, 781), true),
+                (AicInput::new(0, 781), false),
+            ]
+    {
+        return Err(Error::Queue);
+    }
+    Ok(())
+}
+
+#[test]
+fn j473_translated_identity_queue() {
+    assert_eq!(identity_round_trip(), Ok(()));
+}

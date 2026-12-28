@@ -305,6 +305,11 @@ fn main() -> Status {
         "STELA PCI PROBE isolated ECAM+DART+VirtIO+INTx {:?}\n",
         stela_soc::virtio_pci::bridge::probe::run()
     ));
+    #[cfg(feature = "j473-pcie")]
+    output::arguments(format_args!(
+        "STELA J473 isolated identity queue {:?}\n",
+        stela_soc::virtio_pci::bridge::probe::identity_round_trip()
+    ));
     firmware::start_ticker();
     // A stop the USB's log cannot keep leaves its record in the firmware.
     stop_record::arm(stop_record::Services::capture(), None);
