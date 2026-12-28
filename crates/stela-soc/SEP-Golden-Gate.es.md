@@ -721,6 +721,49 @@ ADIProvisioningEnd con -43004, de 17:45:12 a 17:45:44 el 28 de diciembre.
 No se introdujeron credenciales del App Store. El resultado corresponde
 a J473DEV y deja pendiente la comprobación bajo un núcleo VMA2.
 
+### Comparación de las entradas de arranque de 26B131
+
+El [ejemplo de inventario](../stela-loader/examples/vma2_inventory.rs)
+lee el IPSW local sin extraer archivos a disco. Desde la raíz de Stambha
+se ejecuta con el siguiente comando.
+
+```sh
+cargo run --locked --offline -p stela-loader --example vma2_inventory -- UniversalMac_27.2.1_26B131_Restore.ipsw
+```
+
+Selecciona la variante Customer Erase Install (IPSW) de cada placa.
+RestoreBehavior por sí solo resulta ambiguo porque macOS Customer también
+declara Erase. El programa comprueba los SHA-384 de DeviceTree, KernelCache
+y StaticTrustCache contra el manifiesto incluido y decodifica esos tres
+componentes. Esa comprobación de consistencia no autentica el IPSW.
+Para OS, SystemVolume, RestoreRamDisk y BaseSystem solo compara las rutas
+y los digest declarados, que coinciden entre ambos perfiles en 26B131.
+
+| Observación del cargador | j473ap | vma2macosap |
+|---|---:|---:|
+| Chip y placa | 0x8112 / 0x24 | 0xfe00 / 0x20 |
+| Imagen del núcleo construida en memoria, bytes | 125337600 | 81674240 |
+| Segmento ejecutable de entrada | `__TEXT_BOOT_EXEC` | `__TEXT_EXEC` |
+| Entradas de StaticTrustCache | 18480 | 18480 |
+| Componentes SPTM y TXM de instalación y restauración | Presentes | Ausentes |
+| Base de RAM devuelta por board_dram_base | 0x800000000 | Perfil ausente |
+
+El constructor de [boot prepare](../stela-cli/src/boot.rs) pide los dos
+monitores y [el arranque instalado](../stela-loader/src/installed.rs)
+busca los objetos sptm y trxm. El [diseño del paquete](../stela-loader/src/boot_bundle/layout.rs)
+inicia la ejecución en SPTM. VMA2 necesita su propia ruta de preparación
+y entrega del control antes de que intervenga el controlador PCI. El
+inventario construye imágenes de memoria sin ejecutarlas y mantiene
+intactos los requisitos de las placas físicas.
+
+El árbol VMA2 del IPSW deja /memory/reg a cero. La ventana PCI traducida
+es [0x50000000, 0x7fff0000). El [modelo de QEMU](https://github.com/qemu/qemu/blob/master/hw/vmapple/vmapple.c)
+inicia RAM en 0x70000000 y usa una ventana PCI menor. Combinar esa base
+con la ventana original de 26B131 solaparía 268369920 bytes con 8 GiB
+de RAM. Es una incompatibilidad entre dos mapas hipotéticamente combinados.
+La base efectiva y los ajustes de firmware de Golden Gate quedan por
+confirmar antes de montar memoria para VMA2.
+
 ## Comprobaciones pendientes
 
 1. Probar la desencapsulación y el ciclo de vida de un elemento temporal del llavero desde macOS.
