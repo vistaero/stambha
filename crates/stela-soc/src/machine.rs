@@ -729,6 +729,11 @@ pub struct DcpextDma {
 }
 
 impl AppleDevices {
+    #[cfg(feature = "j473-pcie")]
+    pub fn install_j473_pcie(&mut self, log: fn(u64, bool)) -> Result<(), MapError> {
+        crate::virtio_pci::bridge::j473::install(&mut self.bus, log)
+    }
+
     #[cfg(feature = "native-profile")]
     pub fn advance_statistics(&self) -> stela_contracts::bus::AdvanceStatistics {
         self.bus.advance_statistics()

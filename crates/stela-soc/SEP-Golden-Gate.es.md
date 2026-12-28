@@ -524,6 +524,102 @@ de inicio HTTP 200, dos 503, tres finales con −43004 y ningún final
 correcto. Fue actividad en segundo plano. No se repitió el inicio de
 sesión del App Store ni se ensayó un canal de identidad operativo.
 
+### Ensayo de enumeración PCIe con J473DEV
+
+La opción de firmware `j473-pcie` activa la autoprueba anterior y un
+[controlador experimental](src/virtio_pci/bridge/j473.rs) en el bus de
+dispositivos de la máquina. En la compilación 26B131, la personalidad
+AppleT8112PCIe del invitado busca un AppleARMIODevice con IONameMatch
+`apcie,t8112`. Se repone esa propiedad en /arm-io/apcie solo al reconocer
+las bases de configuración, controlador y puerto 0 y los cuatro vectores.
+La opción está desactivada de forma predeterminada.
+
+El mapa sigue el árbol de Golden Gate y se contrastó con
+[t8112.dtsi](https://github.com/torvalds/linux/blob/master/arch/arm64/boot/dts/apple/t8112.dtsi)
+y [pcie-apple.c](https://github.com/torvalds/linux/blob/master/drivers/pci/controller/pcie-apple.c).
+El modelo ofrece una cabecera de puente sintética en el bus cero,
+una función de ensayo VirtIO 1af4:107f detrás del puerto 0 y una ventana
+de memoria de 32 bits desde 0x6c0000000 hacia 0xc0000000 en PCI. Los
+registros de ajuste sin semántica conocida conservan los bits escritos.
+No se simulan las características eléctricas del enlace.
+
+La función permite comprobar la enumeración y los registros comunes.
+No hay backend de servicio ni cola conectada a la RAM del invitado.
+Las transacciones de datos por DART siguen limitadas al ensayo privado.
+El registro serie cuenta accesos por dirección y sentido sin contenido.
+
+La primera imagen se detuvo durante la colocación por solapamiento de
+regiones, antes de XNU. La segunda deja la región de tejido AXI a su
+modelo original y conserva los propietarios de los bancos auxiliares.
+El espacio ECAM y la ventana saliente requieren regiones libres.
+
+La segunda imagen inició AppleEmbeddedPCIE pero XNU agotó el tiempo
+de espera en el puerto wlan. El árbol original de 26B131 describe tres
+puentes y tres DART PCIe. Sus mappers carecen de reg y las funciones de
+los puentes solicitan SID dinámicos. La tercera imagen intentó activar
+esos mappers como estáticos y el validador del cargador rechazó la
+configuración antes de XNU. Se mantienen los tres DART y los puentes
+sin publicar los mappers de los periféricos ausentes. El puerto 0 pasa a
+activación automática porque su función de ensayo no tiene controlador WLAN.
+
+En la cuarta imagen, XNU inició los tres puentes y esperó en 0x680080000
+hasta agotar el tiempo. El reloj común del PHY requiere los mismos acuses
+que los carriles individuales, como documenta
+[m1n1](https://github.com/AsahiLinux/m1n1/blob/main/src/pcie.c).
+Tras implementarlos, la quinta imagen alcanzó ECAM. El controlador leyó
+0x69000006c y se detuvo en setMaximumLinkSpeed al obtener un límite cero.
+Se completaron los campos de velocidad de PCI Express para un enlace
+x1 Gen1, incluida la máscara de velocidades de Link Capabilities 2.
+
+Las imágenes 6 y 7 superaron la lectura de velocidad pero XNU agotó el
+tiempo de espera de apcie (60 s). En la séptima se implementaron la
+máscara directa, el estado pendiente con borrado al escribir un uno y
+la interrupción de cambio de enlace del puerto 0 hacia AIC 781. La prueba
+local comprueba la entrega al desactivar la máscara y la retirada tras
+el acuse. En la VM, la última lectura registrada fue 0x682010030, en
+el banco auxiliar del puerto 1. No se observó acceso a la función VirtIO.
+
+La octava imagen conserva el mapa físico de cuatro puertos y publica
+solo el puente 0 y su proveedor DART en el árbol preparado. Se retiran
+las ramas de USB y Ethernet sin pareja de enlace y sus referencias en
+el inventario de preparación. Las pruebas desde la quinta imagen usan
+capas QCOW2 independientes sobre system.raw con 8 GiB de RAM.
+
+Con la octava imagen, IOPCIConfigurator terminó con cinco puentes y un
+dispositivo. La traza incluye la lectura del identificador en 0x690100000
+(01:00.0), el recorrido de capacidades y el dimensionamiento de los BAR.
+Después AppleEmbeddedPCIE se detuvo con Invalid timeout mem offs
+(0x21e8, 0x21ec). En el árbol de 26B131, mem-io-timeout de wlan y
+bluetooth-pcie especifica exactamente ese intervalo de cuatro bytes,
+fuera de BAR0 de VirtIO (4096 bytes). La novena imagen conserva las
+rutas y referencias de las ranuras, omite ese intervalo específico de
+las radios y solo responde en ECAM por el puente con proveedor activo.
+
+La novena imagen terminó la configuración con dos puentes y un dispositivo,
+sin el error de intervalo. A los 60 s de espera en wlan se produjo un
+kernel panic. En la décima, el árbol describe una sola función pci1af4,107f
+en la dirección original de la función cero. De la ranura se conservan
+el tipo, la dirección y el formato de celdas. La función de prueba carece
+de los ajustes de energía, referencias DMA y rangos de espera de las radios.
+
+Resultado de la imagen 10 con Golden Gate 27.2.1 (26B131), 8 GiB y
+una capa temporal nueva. La consola serie mostró `apcie[0:pci1af4,107f]`,
+lecturas de ECAM en 0x690100000 y `PCI configuration end, bridges 2, devices 1`.
+Tras entrar en el escritorio se ejecutaron estas consultas locales.
+
+```sh
+sw_vers
+ioreg -r -c IOPCIDevice -d 1
+ioreg -r -c IOPCIDevice -d 1 -l | grep -E '"(vendor-id|device-id)"'
+```
+
+IORegistry mostró el puente 1234:4730 y la función 1af4:107f como
+`IOPCIDevice`, ambos `registered, matched, active, busy 0`. La lectura de
+vendor-id y device-id corroboró los identificadores independientemente
+del nombre del nodo. Esto valida la enumeración. Quedan fuera del ensayo
+el enlace de un controlador de servicio, la transferencia de datos con
+el invitado y el aprovisionamiento ADI.
+
 ## Comprobaciones pendientes
 
 1. Probar la desencapsulación y el ciclo de vida de un elemento temporal del llavero desde macOS.

@@ -1,6 +1,102 @@
 use super::*;
 
 #[test]
+fn j473_link_event_pending_masked_then_acknowledged_on_aic() {
+    use stela_contracts::{
+        bus::{Access, Bus, Width::*},
+        interrupt::{AicInput, InterruptLatch},
+    };
+    let mut bus = Bus::new();
+    bridge::j473::install(&mut bus, |_, _| {}).unwrap();
+    let mut latch = InterruptLatch::new();
+    let a = &mut Access::new(0, 0, &mut latch);
+    let p = 0x6_8100_0000;
+    bus.write(p + 0x80, Word, 0, a).unwrap();
+    bus.write(p + 0x100, Word, 1 << 14, a).unwrap();
+    bus.write(p + 0x80, Word, 1, a).unwrap();
+    assert_eq!(bus.read(p + 0x100, Word, a), Ok(1 << 12));
+    assert!(latch.take_aic_inputs().is_empty());
+    let a = &mut Access::new(0, 1, &mut latch);
+    bus.write(p + 0x104, Word, 0, a).unwrap();
+    bus.write(p + 0x108, Word, 1 << 12, a).unwrap();
+    bus.write(p + 0x10c, Word, 1 << 12, a).unwrap();
+    bus.write(p + 0x101, Byte, 0x10, a).unwrap();
+    assert_eq!(bus.read(p + 0x100, Word, a), Ok(0));
+    let line = AicInput::new(0, 781);
+    assert_eq!(
+        latch.take_aic_inputs(),
+        [(line, true), (line, false), (line, true), (line, false)]
+    );
+}
+
+#[test]
+fn j473_enumerates_only_port_zero_and_routes_the_memory_window() {
+    use bridge::j473::install;
+    use stela_contracts::{
+        bus::{Access, Bus, Width::*},
+        interrupt::InterruptLatch,
+    };
+    let mut bus = Bus::new();
+    install(&mut bus, |_, _| {}).unwrap();
+    assert!(install(&mut bus, |_, _| {}).is_err());
+    let mut latch = InterruptLatch::new();
+    let a = &mut Access::new(0, 0, &mut latch);
+    let ecam = 0x6_9000_0000;
+    for phy in [0x6_8008_0000, 0x6_8008_4000, 0x6_8008_8000] {
+        for (request, ack, ready) in [(1, 5, 0), (3, 15, 1), (12, 0, 0)] {
+            bus.write(phy, Word, request, a).unwrap();
+            assert_eq!(bus.read(phy, Word, a), Ok(ack));
+            assert_eq!(bus.read(phy + 8, Word, a), Ok(ready));
+        }
+    }
+    assert_eq!(bus.read(ecam + 14, Byte, a), Ok(1));
+    let cap = ecam + 0x40;
+    assert_eq!(bus.read(cap + 0x2c, Word, a), Ok(2));
+    bus.write(cap + 0x30, Half, 3, a).unwrap();
+    assert_eq!(bus.read(cap + 0x30, Half, a), Ok(1));
+    let absent = Ok(0xffff_ffff);
+    for port in 1..4 {
+        assert_eq!(bus.read(ecam + port * 0x8000, Word, a), absent);
+    }
+    assert_eq!(bus.read(ecam + 0x1000, Word, a), absent);
+    assert_eq!(bus.read(ecam + 0x200000, Word, a), absent);
+    assert_eq!(bus.read(ecam + 0x100000, Word, a), Ok(0x107f_1af4));
+    bus.write(ecam + 0x18, Word, 0x00050500, a).unwrap();
+    let ep = ecam + 0x500000;
+    assert_eq!(bus.read(ecam + 0x100000, Word, a), absent);
+    assert_eq!(bus.read(ep, Word, a), Ok(0x107f_1af4));
+    bus.write(ep + 16, Word, 0xc0004000, a).unwrap();
+    bus.write(ep + 4, Half, 2, a).unwrap();
+    let bar = 0x6_c000_4000;
+    bus.write(bar, Word, 1, a).unwrap();
+    assert_eq!(bus.read(bar + 4, Word, a), Ok(1));
+    bus.write(0x6_8100_0814, Word, 0, a).unwrap();
+    assert_eq!(bus.read(ep, Word, a), absent);
+    assert_eq!(bus.read(bar + 4, Word, a), absent);
+    bus.write(0x6_8100_0814, Word, 1, a).unwrap();
+    assert_eq!(bus.read(ep, Word, a), Ok(0x107f_1af4));
+    bus.write(ecam + 4, Half, 0, a).unwrap();
+    assert_eq!(bus.read(bar + 4, Word, a), absent);
+}
+
+#[test]
+fn j473_preserves_existing_fabric_and_auxiliary_mappings() {
+    use stela_contracts::bus::{Bus, Width};
+    let mut bus = Bus::new();
+    let owner = bus.add(alloc::boxed::Box::new(crate::dart::Dart::new(1, None)));
+    let fabric = 0x6_8c00_0000;
+    let subrange = 0x6_8008_4000;
+    bus.map(owner, fabric, 0x4000, 0).unwrap();
+    bus.map(owner, subrange, 0x4000, 0).unwrap();
+    bridge::j473::install(&mut bus, |_, _| {}).unwrap();
+    for base in [fabric, subrange] {
+        assert_eq!(bus.route(base, Width::Word), Ok((owner, 0)));
+    }
+    assert_eq!(bus.name_at(subrange - 4), Some("J473-APCIE"));
+    assert_eq!(bus.name_at(subrange + 0x4000), Some("J473-APCIE"));
+}
+
+#[test]
 fn bridge_refuses_wrong_stream_and_stops_after_dma_failure() -> Result<()> {
     use stela_contracts::{
         bus::Access,

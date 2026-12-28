@@ -4,6 +4,8 @@
 use super::{Backend, Error, Function, Result, address};
 #[cfg(any(test, feature = "virtio-pci-probe"))]
 pub mod probe;
+#[cfg(any(test, feature = "j473-pcie"))]
+pub mod j473;
 use stela_contracts::{
     dma::Port,
     interrupt::{AicInput, InterruptSink, Wire},
