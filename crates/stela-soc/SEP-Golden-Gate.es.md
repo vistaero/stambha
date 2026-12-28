@@ -517,6 +517,13 @@ imagen `stambha-pci-probe-v1.img`. Antes de Darwin 27.2.0 se registró
 solo valida la ruta de ensayo en UEFI. No acredita enumeración PCI en
 IOKit, entrega de una IRQ a XNU ni cambios en el aprovisionamiento ADI.
 
+Tras iniciar sesión local en 27.2.1 (26B131), IOKit seguía mostrando
+cero instancias activas de IOPCIDevice y AppleVirtIOTransport. Entre
+01:43:00 y 01:46:38 del 28 de diciembre, akd registró tres respuestas
+de inicio HTTP 200, dos 503, tres finales con −43004 y ningún final
+correcto. Fue actividad en segundo plano. No se repitió el inicio de
+sesión del App Store ni se ensayó un canal de identidad operativo.
+
 ## Comprobaciones pendientes
 
 1. Probar la desencapsulación y el ciclo de vida de un elemento temporal del llavero desde macOS.
