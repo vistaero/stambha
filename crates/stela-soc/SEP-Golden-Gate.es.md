@@ -468,6 +468,30 @@ La ausencia de HostInfo y la de los servicios VirtIO son observaciones
 distintas. Ninguna demuestra qué generó los mensajes privados de AVPIdentity.
 La prueba de clases no valida transacciones, credenciales ni confianza remota.
 
+### Transporte de ensayo en stela-soc
+
+[virtio_pci](src/virtio_pci.rs) implementa el lado dispositivo de una
+función PCI moderna siguiendo un subconjunto de [Virtio 1.2](https://docs.oasis-open.org/virtio/virtio/v1.2/virtio-v1.2.html).
+Incluye configuración PCI, BAR0, negociación VERSION_1, una cola dividida
+de hasta 64 entradas, notificación e INTx. Admite como máximo un segmento
+de lectura seguido de uno de escritura por petición. Los accesos DMA
+requieren una ventana ya traducida y exclusiva. El eco de prueba solo
+existe en los [tests](src/virtio_pci/tests.rs).
+
+La máquina J473DEV no instancia esta función. Faltan el puente de PCIe
+del invitado, el encaminamiento de interrupciones y la traducción DMA del
+bus. Las coincidencias del Info.plist no especifican las colas, los
+mensajes, los estados de error ni la autoridad que respalda cada servicio.
+No se anuncian servicios de identidad o aprovisionamiento a macOS.
+
+Para repetir el ensayo independiente desde la raíz en Windows:
+
+```powershell
+rustc --edition 2024 --test crates/stela-soc/src/virtio_pci.rs -o target/virtio-pci-tests.exe
+& .\target\virtio-pci-tests.exe
+cargo check --locked -p stela-soc --no-default-features --target x86_64-unknown-uefi
+```
+
 ## Comprobaciones pendientes
 
 1. Probar la desencapsulación y el ciclo de vida de un elemento temporal del llavero desde macOS.
