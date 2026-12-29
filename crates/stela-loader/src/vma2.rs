@@ -9,12 +9,15 @@ use stela_contracts::{refuse, require};
 
 /// Immediately above the end of the VMA2 arm-io aperture.
 pub const BASE: u64 = 0x8000_0000;
+/// XNU's initial L2 blocks cover 32 MiB at a time (16 KiB granule).
+pub const BLOCK: u64 = 32 << 20;
 const PAGE: u64 = 16384;
 const MAX_IMAGE: u64 = 128 << 20;
 
 pub struct Prepared {
-    /// Contiguous initial contents starting at BASE. Remaining RAM is untouched.
+    /// Contiguous initial contents starting at load. Remaining RAM is untouched.
     pub image: Vec<u8>,
+    pub load: u64,
     pub pc: u64,
     pub x0: u64,
 }
@@ -93,8 +96,19 @@ pub fn prepare(tree: &[u8], kernel: &[u8], trust: &[u8], ram: u64, cpus: u32) ->
             .is_some_and(|s| s.initial_protection & 4 != 0 && entry - s.vm_address < s.file_size),
         "invalid VMA2 entry"
     );
+    // The high length bit denotes a firmware substitution recipe. XNU
+    // consumes plain lengths. Omit unprovided values as physical boot does.
+    fn remove_recipes(node: &mut crate::apple_device_tree::Node) {
+        node.properties.retain(|p| !p.placeholder);
+        for child in &mut node.children {
+            remove_recipes(child);
+        }
+    }
+    remove_recipes(&mut dt.root);
     let cache = trust_cache::compose(&[trust])?;
-    let tc = end(BASE, kc.image_bytes(), limit)?;
+    let virt = kc.vm_base & !(BLOCK - 1);
+    let load = BASE + (kc.vm_base - virt);
+    let tc = end(load, kc.image_bytes(), limit)?;
     let adt = end(tc, cache.len() as u64, limit)?;
     let len = dt.encoded_bytes();
     let x0 = end(adt, len as u64, limit)?;
@@ -107,7 +121,7 @@ pub fn prepare(tree: &[u8], kernel: &[u8], trust: &[u8], ram: u64, cpus: u32) ->
         .node_mut("/chosen/memory-map")
         .ok_or(refuse!("missing VMA2 memory map"))?;
     for (i, (key, start, size)) in [
-        ("BootKC", BASE, kc.image_bytes()),
+        ("BootKC", load, kc.image_bytes()),
         ("TrustCache", tc, cache.len() as u64),
         ("DeviceTree", adt, len as u64),
         ("BootArgs", x0, boot_args::BYTES as u64),
@@ -123,27 +137,28 @@ pub fn prepare(tree: &[u8], kernel: &[u8], trust: &[u8], ram: u64, cpus: u32) ->
         revision: boot_args::REVISION,
         version: boot_args::VERSION,
         phys_base: BASE,
-        virt_base: kc.vm_base,
+        virt_base: virt,
         mem_size: ram,
         mem_size_actual: ram,
         top_of_kernel_data: top,
-        device_tree: kc.vm_base + (adt - BASE),
+        device_tree: virt + (adt - BASE),
         device_tree_length: len as u32,
         ..Default::default()
     })?;
     let mut image = kc.memory_image(kernel)?;
-    image.resize((top - BASE) as usize, 0);
+    image.resize((top - load) as usize, 0);
     for (pa, data) in [
         (tc, cache.as_slice()),
         (adt, tree.as_slice()),
         (x0, args.as_slice()),
     ] {
-        let off = (pa - BASE) as usize;
+        let off = (pa - load) as usize;
         image[off..off + data.len()].copy_from_slice(data);
     }
     Ok(Prepared {
         image,
-        pc: BASE + kc.entry_offset()?,
+        load,
+        pc: load + kc.entry_offset()?,
         x0,
     })
 }
