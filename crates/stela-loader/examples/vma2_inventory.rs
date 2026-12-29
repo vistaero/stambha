@@ -131,6 +131,44 @@ fn inspect(ipsw: &mut Ipsw, id: &Value) -> Result<()> {
         trust_cache::inspect_module(&trust)?.entries
     );
     let bytes = ipsw.component(manifest, "KernelCache", "krnl")?;
+    if class == "vma2macosap" {
+        use stela_loader::{boot_args, vma2};
+        assert!(vma2::prepare(&tree, &bytes, &trust, 64 << 20, 8).is_err());
+        assert!(vma2::prepare(&tree, &bytes, &trust, 8 << 30, 33).is_err());
+        let boot = vma2::prepare(&tree, &bytes, &trust, 8 << 30, 8)?;
+        let off = (boot.x0 - vma2::BASE) as usize;
+        let args = boot_args::decode(&boot.image[off..off + boot_args::BYTES])?;
+        let adt = (args.device_tree - args.virt_base) as usize;
+        let staged = DeviceTree::parse(&boot.image[adt..adt + args.device_tree_length as usize])?;
+        assert_eq!(staged.node("/cpus").unwrap().children.len(), 8);
+        assert_eq!(args.phys_base, vma2::BASE);
+        assert_eq!(args.mem_size_actual, args.mem_size);
+        let map = staged.node("/chosen/memory-map").unwrap();
+        for (key, address) in [
+            ("BootKC", args.phys_base),
+            ("BootArgs", boot.x0),
+            ("DeviceTree", args.phys_base + adt as u64),
+        ] {
+            assert_eq!(map.property(key).unwrap().value[..8], address.to_le_bytes());
+        }
+        let tc = &map.property("TrustCache").unwrap().value;
+        let pa = u64::from_le_bytes(tc[..8].try_into()?);
+        let start = (pa - args.phys_base) as usize;
+        let header = &boot.image[start..start + 8];
+        assert_eq!(u32::from_le_bytes(header[..4].try_into()?), 1);
+        let module = start + u32::from_le_bytes(header[4..].try_into()?) as usize;
+        assert!(module >= start + 8 && module + trust.len() <= adt);
+        assert!(boot.image[module..module + trust.len()] == trust);
+        assert_eq!(args.mem_size, 8 << 30);
+        assert_eq!(
+            args.top_of_kernel_data,
+            vma2::BASE + boot.image.len() as u64
+        );
+        println!(
+            "  staged pc={:#x} x0={:#x} ram={}",
+            boot.pc, boot.x0, args.mem_size
+        );
+    }
     let kc = KernelCollection::parse(&bytes)?;
     let entry = kc.entry_offset()?;
     if kc.image_bytes() > 512 << 20 {

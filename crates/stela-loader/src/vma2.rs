@@ -1,0 +1,162 @@
+//! VirtualMac2,1 staging, independent of the physical SoC and SPTM layout.
+//! A prepared image is not an authenticated boot or permission to execute it.
+use crate::{
+    Result, apple_device_tree::DeviceTree, boot_args, kernel_collection::KernelCollection,
+    trust_cache,
+};
+use alloc::{format, vec::Vec};
+use stela_contracts::{refuse, require};
+
+/// Immediately above the end of the VMA2 arm-io aperture.
+pub const BASE: u64 = 0x8000_0000;
+const PAGE: u64 = 16384;
+const MAX_IMAGE: u64 = 128 << 20;
+
+pub struct Prepared {
+    /// Contiguous initial contents starting at BASE. Remaining RAM is untouched.
+    pub image: Vec<u8>,
+    pub pc: u64,
+    pub x0: u64,
+}
+
+fn end(start: u64, size: u64, limit: u64) -> Result<u64> {
+    let next = start
+        .checked_add(size)
+        .and_then(|v| v.checked_next_multiple_of(PAGE))
+        .ok_or(refuse!("VMA2 region overflow"))?;
+    require!(
+        size > 0 && start.is_multiple_of(PAGE) && next <= limit,
+        "invalid VMA2 boot region"
+    );
+    Ok(next)
+}
+
+fn region(start: u64, size: u64) -> Vec<u8> {
+    [start.to_le_bytes(), size.to_le_bytes()].concat()
+}
+
+pub fn prepare(tree: &[u8], kernel: &[u8], trust: &[u8], ram: u64, cpus: u32) -> Result<Prepared> {
+    require!(
+        ram.is_multiple_of(PAGE) && (1..=32).contains(&cpus),
+        "invalid VMA2 RAM or CPU count"
+    );
+    let limit = BASE.checked_add(ram).ok_or(refuse!("VMA2 RAM overflow"))?;
+    let mut dt = DeviceTree::parse(tree)?;
+    require!(
+        dt.property("/", "model").and_then(|p| p.as_str()) == Some("VirtualMac2,1")
+            && dt.property("/arm-io", "ranges").is_some_and(|p| p.value
+                == [
+                    0u64.to_le_bytes(),
+                    0x10000000u64.to_le_bytes(),
+                    0x70000000u64.to_le_bytes()
+                ]
+                .concat())
+            && dt.property("/memory", "reg").and_then(|p| p.as_u64()) == Some(0),
+        "unsupported VMA2 layout"
+    );
+    let nodes = &mut dt
+        .node_mut("/cpus")
+        .ok_or(refuse!("missing VMA2 CPUs"))?
+        .children;
+    nodes.retain(|n| {
+        n.property("reg")
+            .and_then(|p| p.as_u32())
+            .is_some_and(|i| i < cpus)
+    });
+    require!(
+        nodes.len() == cpus as usize
+            && (0..cpus).all(|i| nodes
+                .iter()
+                .any(|n| n.property("reg").and_then(|p| p.as_u32()) == Some(i))),
+        "incomplete VMA2 CPU topology"
+    );
+    dt.set_property("/memory", "reg", region(BASE, ram))?;
+    dt.set_property("/chosen", "dram-size", ram.to_le_bytes().to_vec())?;
+    for (key, value) in [("chip-id", 0xfe00u32), ("board-id", 0x20)] {
+        require!(
+            dt.property("/chosen", key).and_then(|p| p.as_u32()) == Some(0),
+            "unexpected VMA2 identity"
+        );
+        dt.set_property("/chosen", key, value.to_le_bytes().to_vec())?;
+    }
+    let kc = KernelCollection::parse(kernel)?;
+    require!(
+        kc.fileset_entry("com.apple.driver.AppleVirtualPlatform")
+            .is_some()
+            && kc.fileset_entry("com.apple.driver.AppleVirtIO").is_some()
+            && kc.image_bytes() <= MAX_IMAGE,
+        "expected VMA2 boot collection"
+    );
+    let entry = kc.entry()?.pc;
+    require!(
+        kc.segment_containing(entry)
+            .is_some_and(|s| s.initial_protection & 4 != 0 && entry - s.vm_address < s.file_size),
+        "invalid VMA2 entry"
+    );
+    let cache = trust_cache::compose(&[trust])?;
+    let tc = end(BASE, kc.image_bytes(), limit)?;
+    let adt = end(tc, cache.len() as u64, limit)?;
+    let len = dt.encoded_bytes();
+    let x0 = end(adt, len as u64, limit)?;
+    let top = end(x0, boot_args::BYTES as u64, limit)?;
+    require!(
+        top - BASE <= MAX_IMAGE && kc.vm_base.checked_add(ram).is_some(),
+        "VMA2 image too large"
+    );
+    let map = dt
+        .node_mut("/chosen/memory-map")
+        .ok_or(refuse!("missing VMA2 memory map"))?;
+    for (i, (key, start, size)) in [
+        ("BootKC", BASE, kc.image_bytes()),
+        ("TrustCache", tc, cache.len() as u64),
+        ("DeviceTree", adt, len as u64),
+        ("BootArgs", x0, boot_args::BYTES as u64),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        map.replace_property(&format!("MemoryMapReserved-{i}"), key, region(start, size))?;
+    }
+    let tree = dt.serialize();
+    require!(tree.len() == len, "VMA2 memory map changed size");
+    let args = boot_args::encode(&boot_args::BootArgs {
+        revision: boot_args::REVISION,
+        version: boot_args::VERSION,
+        phys_base: BASE,
+        virt_base: kc.vm_base,
+        mem_size: ram,
+        mem_size_actual: ram,
+        top_of_kernel_data: top,
+        device_tree: kc.vm_base + (adt - BASE),
+        device_tree_length: len as u32,
+        ..Default::default()
+    })?;
+    let mut image = kc.memory_image(kernel)?;
+    image.resize((top - BASE) as usize, 0);
+    for (pa, data) in [
+        (tc, cache.as_slice()),
+        (adt, tree.as_slice()),
+        (x0, args.as_slice()),
+    ] {
+        let off = (pa - BASE) as usize;
+        image[off..off + data.len()].copy_from_slice(data);
+    }
+    Ok(Prepared {
+        image,
+        pc: BASE + kc.entry_offset()?,
+        x0,
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn regions_check_padding_and_overflow() {
+        assert_eq!(end(BASE, 1, BASE + PAGE).unwrap(), BASE + PAGE);
+        assert!(end(BASE, 1, BASE + PAGE - 1).is_err());
+        assert!(end(BASE, 0, BASE).is_err());
+        assert!(end(BASE, u64::MAX, u64::MAX).is_err());
+        assert!(end(BASE + 1, PAGE, BASE + 2 * PAGE).is_err());
+    }
+}
