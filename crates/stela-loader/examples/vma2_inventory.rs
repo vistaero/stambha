@@ -140,8 +140,8 @@ fn inspect(ipsw: &mut Ipsw, id: &Value) -> Result<()> {
         let args = boot_args::decode(&boot.image[off..off + boot_args::BYTES])?;
         let adt = (args.device_tree - args.virt_base + args.phys_base - boot.load) as usize;
         let kc_start = KernelCollection::parse(&bytes)?.vm_base;
-        assert_eq!(boot.load % vma2::BLOCK, kc_start % vma2::BLOCK);
-        assert_eq!(args.virt_base + (boot.load - args.phys_base), kc_start);
+        assert_eq!(boot.kernel_pa % vma2::BLOCK, kc_start % vma2::BLOCK);
+        assert_eq!(args.virt_base + (boot.kernel_pa - args.phys_base), kc_start);
         let staged = DeviceTree::parse(&boot.image[adt..adt + args.device_tree_length as usize])?;
         assert_eq!(staged.node("/cpus").unwrap().children.len(), 8);
         assert_eq!(args.phys_base, vma2::BASE);
@@ -161,7 +161,7 @@ fn inspect(ipsw: &mut Ipsw, id: &Value) -> Result<()> {
         assert_eq!(args.mem_size_actual, args.mem_size);
         let map = staged.node("/chosen/memory-map").unwrap();
         for (key, address) in [
-            ("BootKC", boot.load),
+            ("BootKC", boot.kernel_pa),
             ("BootArgs", boot.x0),
             ("DeviceTree", boot.load + adt as u64),
         ] {
@@ -173,7 +173,8 @@ fn inspect(ipsw: &mut Ipsw, id: &Value) -> Result<()> {
         let header = &boot.image[start..start + 8];
         assert_eq!(u32::from_le_bytes(header[..4].try_into()?), 1);
         let module = start + u32::from_le_bytes(header[4..].try_into()?) as usize;
-        assert!(module >= start + 8 && module + trust.len() <= adt);
+        assert_eq!(adt + args.device_tree_length as usize, start);
+        assert!(module >= start + 8 && module + trust.len() <= (boot.kernel_pa - boot.load) as usize);
         assert!(boot.image[module..module + trust.len()] == trust);
         // Optional single-PE execution image for the hosted firmware's raw
         // boot path. Only write a new file, after the manifest checks above.

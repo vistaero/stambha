@@ -18,6 +18,7 @@ pub struct Prepared {
     /// Contiguous initial contents starting at load. Remaining RAM is untouched.
     pub image: Vec<u8>,
     pub load: u64,
+    pub kernel_pa: u64,
     pub pc: u64,
     pub x0: u64,
 }
@@ -108,11 +109,17 @@ pub fn prepare(tree: &[u8], kernel: &[u8], trust: &[u8], ram: u64, cpus: u32) ->
     remove_recipes(&mut dt.root);
     let cache = trust_cache::compose(&[trust])?;
     let virt = kc.vm_base & !(BLOCK - 1);
-    let load = BASE + (kc.vm_base - virt);
-    let tc = end(load, kc.image_bytes(), limit)?;
-    let adt = end(tc, cache.len() as u64, limit)?;
+    let kernel_pa = BASE + (kc.vm_base - virt);
+    // Keep the device tree adjacent to the trust cache below segLOWEST.
+    // Preserve the kernel's offset in its initial translation block.
     let len = dt.encoded_bytes();
-    let x0 = end(adt, len as u64, limit)?;
+    let tc = kernel_pa
+        .checked_sub(end(0, cache.len() as u64, limit)?)
+        .ok_or(refuse!("VMA2 trust cache underflow"))?;
+    let adt = tc.checked_sub(len as u64).ok_or(refuse!("VMA2 tree underflow"))?;
+    let load = adt & !(PAGE - 1);
+    require!(load >= BASE, "VMA2 metadata does not fit before kernel");
+    let x0 = end(kernel_pa, kc.image_bytes(), limit)?;
     let top = end(x0, boot_args::BYTES as u64, limit)?;
     require!(
         top - BASE <= MAX_IMAGE && kc.vm_base.checked_add(ram).is_some(),
@@ -122,7 +129,7 @@ pub fn prepare(tree: &[u8], kernel: &[u8], trust: &[u8], ram: u64, cpus: u32) ->
         .node_mut("/chosen/memory-map")
         .ok_or(refuse!("missing VMA2 memory map"))?;
     for (i, (key, start, size)) in [
-        ("BootKC", load, kc.image_bytes()),
+        ("BootKC", kernel_pa, kc.image_bytes()),
         ("TrustCache", tc, cache.len() as u64),
         ("DeviceTree", adt, len as u64),
         ("BootArgs", x0, boot_args::BYTES as u64),
@@ -148,7 +155,11 @@ pub fn prepare(tree: &[u8], kernel: &[u8], trust: &[u8], ram: u64, cpus: u32) ->
         ..Default::default()
     })?;
     let mut image = kc.memory_image(kernel)?;
+    let mapped = image.len();
+    let prefix = (kernel_pa - load) as usize;
     image.resize((top - load) as usize, 0);
+    image.copy_within(..mapped, prefix);
+    image[..prefix].fill(0);
     for (pa, data) in [
         (tc, cache.as_slice()),
         (adt, tree.as_slice()),
@@ -160,7 +171,8 @@ pub fn prepare(tree: &[u8], kernel: &[u8], trust: &[u8], ram: u64, cpus: u32) ->
     Ok(Prepared {
         image,
         load,
-        pc: load + kc.entry_offset()?,
+        kernel_pa,
+        pc: kernel_pa + kc.entry_offset()?,
         x0,
     })
 }
