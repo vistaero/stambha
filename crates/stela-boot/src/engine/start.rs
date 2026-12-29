@@ -2153,7 +2153,12 @@ fn place_devices(
                    u64::from_le_bytes(selectors[8..].try_into().unwrap())];
         let (base, bytes) = placement.read_only_region.unwrap_or_else(|| output::fatal("missing VMA2 CTRR"));
         let limit = base.checked_add(bytes).unwrap_or_else(|| output::fatal("VMA2 CTRR overflow"));
-        devices.install_vma2(1, options.dram_base..options.dram_base + (8 << 30), disk, GuestConsole::default(), keys, ids, base..limit)
+        let wall = handoff.wall.map(|wall| WallClock {
+            unix_seconds: wall.unix_seconds_at(host::rdtsc(), handoff.tsc_hz),
+            counter: placement.now,
+        });
+        output::arguments(format_args!("VMA2 RTC unix={:?}\n", wall.as_ref().map(|w| w.unix_seconds)));
+        devices.install_vma2(1, options.dram_base..options.dram_base + (8 << 30), disk, GuestConsole::default(), keys, ids, base..limit, wall)
             .unwrap_or_else(|e| output::fatal(format_args!("VMA2 device placement {e:?}")));
         output::arguments(format_args!("VMA2 avp-ctrr prepared [{base:#x},{limit:#x})\n"));
         if let Some(aux) = placement.aux {

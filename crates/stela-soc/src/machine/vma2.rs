@@ -7,6 +7,11 @@ use stela_contracts::dma::{DmaError, Iommu, Port};
 mod ctrr;
 mod bdif;
 mod config_dma;
+mod clocks;
+mod surface;
+mod buttons;
+#[cfg(test)]
+mod peripheral_tests;
 use ctrr::AvpCtrr;
 
 pub(super) struct Board {
@@ -17,6 +22,9 @@ pub(super) struct Board {
     bdif: Option<DeviceId>,
     config_dma: DeviceId,
     aes: DeviceId,
+    rtc: DeviceId,
+    mapper: DeviceId,
+    buttons: DeviceId,
     pci: DeviceId,
     online: u32,
     pub contexts: Vec<Option<u64>>,
@@ -24,6 +32,12 @@ pub(super) struct Board {
 }
 
 impl AppleDevices {
+    pub fn vma2_peripheral_stats(&self) -> Option<[u64; 3]> {
+        let b = self.vma2.as_ref()?;
+        let [pl, avp] = self.bus.device::<clocks::Clocks>(b.rtc)?.accesses;
+        Some([pl, avp, self.bus.device::<surface::Mapper>(b.mapper)?.accesses])
+    }
+
     pub fn install_vma2(
         &mut self,
         cpus: usize,
@@ -33,12 +47,23 @@ impl AppleDevices {
         keys: stela_engine::machine::pointer_keys::Bank,
         ids: [u64; 2],
         protected: core::ops::Range<u64>,
+        wall: Option<stela_soc_data::pmu::WallClock>,
     ) -> Result<(), MapError> {
         let platform = Platform::GOLDEN_GATE;
         if self.vma2.is_some() || self.aic.is_some() || ram.start < 0x80000000 || ram.is_empty() {
             return Err(MapError::InvalidSharedView);
         }
         let controller = AvpCtrr::new(&ram, protected)?;
+        let buttons = self.bus.install(Box::new(buttons::Buttons::default()),
+            &[(0x20060000, 0x1000, 0)])?;
+        let clocks = wall.map_or_else(clocks::Clocks::default, |w| {
+            clocks::Clocks::new(w.unix_seconds, w.counter)
+        });
+        let rtc = self.bus.install(Box::new(clocks), &[
+            (0x20050000, 0x1000, 0), (0x30240000, 0x1000, 0x1000),
+        ])?;
+        let mapper = self.bus.install(Box::new(surface::Mapper::default()),
+            &[(0x30210000, 0x10000, 0)])?;
         // The VMA2 ADT has no DART stream, PMGR or hardware UID provider.
         // Feed the existing S8000 FIFO through the board's protected DMA port.
         let config = stela_soc_data::aes::Config {
@@ -75,6 +100,9 @@ impl AppleDevices {
             &[(0x20010000, 0x10000, 0)],
         )?;
         self.vma2 = Some(Board {
+            buttons,
+            rtc,
+            mapper,
             aes,
             config_dma,
             bdif: None,
@@ -91,6 +119,11 @@ impl AppleDevices {
     }
 }
 impl Board {
+    pub(super) fn clock_irq(&self, bus: &mut Bus, now: u64) {
+        let (rtc, gic) = bus.pair_mut::<clocks::Clocks, Gic>(self.rtc, self.gic)
+            .expect("installed VMA2 RTC and GIC");
+        gic.line(34, rtc.update(now));
+    }
     pub fn lock(&self, bus: &Bus) -> Option<(u64, u64)> {
         bus.device::<AvpCtrr>(self.ctrr).expect("installed AVP CTRR").lock()
     }
@@ -101,6 +134,7 @@ impl Board {
         access: &mut Access<'_>,
     ) -> Result<(), DeviceError> {
         let mut guard = ctrr::DmaGuard(self.lock(bus));
+        self.clock_irq(bus, access.now);
         let mut port = Port {
             memory,
             iommu: &mut guard,
@@ -119,11 +153,14 @@ impl Board {
         }
         // A write-one-to-clear can remove the level without queuing work.
         let aes_irq = aes.irq_level();
+        let buttons_irq = bus.device::<buttons::Buttons>(self.buttons)
+            .ok_or(DeviceError::NoDevice)?.irq();
         let (pci, gic) = bus
             .pair_mut::<Host, Gic>(self.pci, self.gic)
             .ok_or(DeviceError::NoDevice)?;
         let done = pci.service(&mut port);
         gic.line(Platform::AES_IRQ as usize, aes_irq);
+        gic.line(37, buttons_irq);
         let (id, level) = pci.intx();
         gic.line(id as usize, level);
         gic.line(id as usize + 1, pci.disk_irq());
@@ -278,6 +315,7 @@ fn test_board() -> AppleDevices {
         }).unwrap(),
         [11, 12],
         0x81000000..0x82000000,
+        None,
     )
     .unwrap();
     assert!(m.initial_pointer_keys(0).is_some());

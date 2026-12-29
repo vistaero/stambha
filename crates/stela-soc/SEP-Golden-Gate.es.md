@@ -947,6 +947,35 @@ escribir en `0x20050010` (PL031) y otro al leer `0x30240018` (avp-rtc).
 El orden de inicio varía. No quedaron confirmados el retorno del
 controlador, una transferencia AES iniciada por macOS ni el resultado de ADI.
 
+### VMA2, relojes e inicio de IOSurface (26B131, v39 y v40)
+
+PL031 y AVP RTC usan el mismo instante UTC del firmware y el contador de
+24 MHz. La carga de PL031 afecta solo a ese reloj. Se modelan su alarma
+y la línea 34 del GIC. AVP entrega microsegundos y conserva el control y
+la máscara. No genera eventos de suspensión ni de ajuste del anfitrión.
+Sigue apareciendo `Failed to read AvpRtc NVRAM variable` en algunos arranques.
+
+El mapper de IOSurface en `0x30210000` anuncia el formato básico y acepta
+la configuración inicial de la tabla y la cola. Aún falta el servicio
+gráfico que conecta las superficies con el anfitrión. Las solicitudes
+de trabajo se rechazan sin avanzar el índice de finalización.
+
+En tres arranques v39, el primer acceso sin dispositivo fue la escritura
+de 0x40 en `0x2006040c`. La v40 incorpora PL061 con botones en reposo.
+Sobre la misma capa temporal con 8 GiB de RAM invitada se observó lo siguiente.
+
+| Arranque v40 | PL031 | AVP RTC | IOSurface | Primera parada |
+|---|---:|---:|---:|---|
+| 1 | 0 | 0 | 6 | AppleParavirtGPUIOGPUFamily lee `0x30201018` en `0xfffffe00086b1750` |
+| 2 | 3 | 5 | 0 | AppleVirtualPlatformPCIEMSIController.cpp, línea 64 |
+| 3 | 3 | 0 | 0 | Misma aserción MSI en `0xfffffe0008ab8738` |
+
+Las cifras cuentan accesos MMIO. El orden de inicio varía y no se
+confirmó la inicialización de los tres en una misma ejecución. Revisar
+el registro de tipo del marco MSI (`type & kTypeRegisterValidMask`) y
+el dispositivo APV_GFX. Ningún arranque llegó a ADIProvisioningEnd.
+La comparación de AUX con la copia previa dio contenido idéntico.
+
 ## Comprobaciones pendientes
 
 1. Probar la desencapsulación y el ciclo de vida de un elemento temporal del llavero desde macOS.

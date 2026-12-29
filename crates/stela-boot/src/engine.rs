@@ -1537,6 +1537,8 @@ fn finish<H: Host>(
             output::arguments(format_args!("VMA2 BDIF probes/reads/writes/errors={counts:?}\n"));
         }
         if let Some(stats) = machine.devices.with(|d| d.vma2_config_stats()) {
+            let accesses = machine.devices.with(|d| d.vma2_peripheral_stats());
+            output::arguments(format_args!("VMA2 PL031/AVP-RTC/IOSurface accesses={accesses:?}\n"));
             output::arguments(format_args!("VMA2 ConfigDMA requests/key/capacity/status/faults={stats:?}\n"));
         }
     }
