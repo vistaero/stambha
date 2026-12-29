@@ -869,6 +869,36 @@ registro de estado `+0`. La prueba carecía de un disco auxiliar BDIF.
 El kernel entró en pánico antes de llegar al App Store. No hay un resultado
 de ADI para esta configuración.
 
+### BDIF auxiliar en 26B131
+
+Con la VM apagada, `python crates/stela-soc/vma2_aux.py system.raw prueba.qcow2 --img qemu-img`
+crea una capa nueva sobre el disco Stambha de una partición. Añade 65536
+sectores de 512 bytes en el espacio ampliado. Pasar la opción
+`--vma2-aux STELAANS:<GUID>` impresa por el programa a stela.cfg y usar la
+capa como disco de QEMU. El firmware sin esa opción conserva el mapa previo.
+El disco principal sigue en VirtIO. BDIF solo atiende AUX en 0x30010000.
+
+La capa conserva las escrituras mientras la base no cambie. Antes de
+volver a usar el disco original por separado, exportar AUX con la VM
+apagada. Usar el primer sector impreso multiplicado por 512 como OFFSET.
+
+```
+qemu-img convert --image-opts -O raw "driver=raw,offset=OFFSET,size=33554432,file.driver=qcow2,file.file.driver=file,file.file.filename=prueba.qcow2" bdif.raw
+```
+
+Para otra prueba sobre la base actualizada, crear una capa nueva con
+`--aux bdif.raw` y actualizar el GUID en stela.cfg. No reutilizar capas
+antiguas con una base modificada. La copia inicial está vacía y no
+contiene un sistema de archivos ni material de aprovisionamiento.
+
+La v33 confirmó el bloqueo CTRR, una consulta de registros BDIF y cero
+transferencias BDIF. AppleCredentialManager comunicó AVP=YES y USESEP=NO.
+AppleVirtualPlatform provocó una excepción en 0xfffffe0008ab58a8 al
+escribir en 0x4ffff8, fuera de la ventana AUX. No se llegó a ADI.
+La persistencia se comprobó aparte mediante escritura, cierre y reapertura
+de un archivo desde el controlador y mediante importación y exportación
+de 32 MiB sintéticos en una capa qcow2 desechable.
+
 ## Comprobaciones pendientes
 
 1. Probar la desencapsulación y el ciclo de vida de un elemento temporal del llavero desde macOS.
