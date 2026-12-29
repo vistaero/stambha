@@ -1533,6 +1533,9 @@ fn finish<H: Host>(
         output::arguments(format_args!(
             "VMA2 avp-ctrr CPU lock={:x?}\n", machine.cpu.memory_lock[0]
         ));
+        if let Some(counts) = machine.devices.with(|d| d.bdif_stats()) {
+            output::arguments(format_args!("VMA2 BDIF probes/reads/writes/errors={counts:?}\n"));
+        }
     }
     // Machine answers are counted per access; coprocessor requests are
     // counted among the distinct reports only.

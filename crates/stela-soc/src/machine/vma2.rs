@@ -5,6 +5,7 @@ pub(super) use crate::virtio_pci::bridge::vma2::gic::Gic;
 use crate::virtio_pci::bridge::vma2::{Host, Platform};
 use stela_contracts::dma::{DmaError, Iommu, Port};
 mod ctrr;
+mod bdif;
 use ctrr::AvpCtrr;
 
 pub(super) struct Board {
@@ -12,6 +13,7 @@ pub(super) struct Board {
     pub keys: stela_engine::machine::pointer_keys::Bank,
     pub gic: DeviceId,
     ctrr: DeviceId,
+    bdif: Option<DeviceId>,
     pci: DeviceId,
     online: u32,
     pub contexts: Vec<Option<u64>>,
@@ -47,6 +49,7 @@ impl AppleDevices {
             &[(0x20010000, 0x10000, 0)],
         )?;
         self.vma2 = Some(Board {
+            bdif: None,
             ctrr,
             ids,
             keys,
@@ -70,15 +73,18 @@ impl Board {
         access: &mut Access<'_>,
     ) -> Result<(), DeviceError> {
         let mut guard = ctrr::DmaGuard(self.lock(bus));
-        let (pci, gic) = bus
-            .pair_mut::<Host, Gic>(self.pci, self.gic)
-            .ok_or(DeviceError::NoDevice)?;
         let mut port = Port {
             memory,
             iommu: &mut guard,
             stream: 0,
             access,
         };
+        if let Some(id) = self.bdif {
+            bus.device_mut::<bdif::Aux>(id).ok_or(DeviceError::NoDevice)?.service(&mut port);
+        }
+        let (pci, gic) = bus
+            .pair_mut::<Host, Gic>(self.pci, self.gic)
+            .ok_or(DeviceError::NoDevice)?;
         let done = pci.service(&mut port);
         let (id, level) = pci.intx();
         gic.line(id as usize, level);
