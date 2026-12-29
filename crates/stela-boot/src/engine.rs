@@ -1536,6 +1536,9 @@ fn finish<H: Host>(
         if let Some(counts) = machine.devices.with(|d| d.bdif_stats()) {
             output::arguments(format_args!("VMA2 BDIF probes/reads/writes/errors={counts:?}\n"));
         }
+        if let Some(stats) = machine.devices.with(|d| d.vma2_config_stats()) {
+            output::arguments(format_args!("VMA2 ConfigDMA requests/key/capacity/status/faults={stats:?}\n"));
+        }
     }
     // Machine answers are counted per access; coprocessor requests are
     // counted among the distinct reports only.

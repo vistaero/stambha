@@ -107,30 +107,6 @@ fn bdif_round_trip_and_refusals() {
         }
     }
     use stela_contracts::interrupt::InterruptLatch;
-    struct Ram([u8; 8192]);
-    impl Memory for Ram {
-        fn check_range(&mut self, pa: u64, n: usize, _: bool) -> Result<(), DmaError> {
-            if pa.checked_add(n as u64).is_some_and(|end| end <= 8192) {
-                Ok(())
-            } else {
-                Err(DmaError::Memory)
-            }
-        }
-        fn read(&mut self, pa: u64, dst: &mut [u8]) -> bool {
-            if self.check_range(pa, dst.len(), false).is_err() {
-                return false;
-            }
-            dst.copy_from_slice(&self.0[pa as usize..][..dst.len()]);
-            true
-        }
-        fn write(&mut self, pa: u64, src: &[u8]) -> bool {
-            if self.check_range(pa, src.len(), true).is_err() {
-                return false;
-            }
-            self.0[pa as usize..][..src.len()].copy_from_slice(src);
-            true
-        }
-    }
     let mut ram = Ram([0; 8192]);
     let path = std::env::temp_dir().join(format!("stela-bdif-{}.raw", std::process::id()));
     let open = |new| {

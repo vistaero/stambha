@@ -899,6 +899,32 @@ La persistencia se comprobó aparte mediante escritura, cierre y reapertura
 de un archivo desde el controlador y mediante importación y exportación
 de 32 MiB sintéticos en una capa qcow2 desechable.
 
+### Configuración DMA de AppleVirtualPlatform en 26B131
+
+En la colección local, la escritura en `0x4ffff8` corresponde a
+`AppleVirtualPlatformDma::performDmaNoAlloc`. La llamada desde
+`AppleVirtualPlatformARMPE::readDMAConfigRegister` entrega por MMIO
+una dirección física de 64 bits. El modelo experimental lee un descriptor
+de 24 bytes en orden little-endian. Los campos son versión (u16), dirección
+de transferencia (u8), finalización (u8), selector (u32), dirección del
+búfer (u64) y capacidad (u64). Al responder, sustituye los dos últimos
+campos por estado y longitud y escribe la finalización en último lugar.
+Las escrituras pasan por la misma protección CTRR que BDIF y VirtIO.
+
+La v34 registró una lectura de versión 1, selector 1, con 4096 bytes de
+capacidad. El constructor de la placa puede aportar el dato mediante
+`set_vma2_config_one`. Se desconoce el contenido que espera el invitado.
+Sin dato configurado, la respuesta experimental fue ENOENT (2), con cero
+fallos de descriptor. XNU continuó hasta una lectura en `0x4006cc`.
+
+La v35 expone allí 32 bytes de solo lectura para
+`AppleVirtualPlatformHostInfo::hostHardwarePlatform`. Con el mismo EFI
+y una parada de diagnóstico en `0xfffffe0008ab832c` (v36), el contador
+de lecturas fue 8 y el búfer invitado contenía `Stambha-x86_64`.
+Sin esa parada, la v35 terminó en AppleS8000AES al leer `0x30230000`
+desde `0xfffffe00086ff3fc`. El controlador anunció dos regiones de
+0x4000 bytes en `0x30220000` y `0x30230000`. No hubo prueba de ADI.
+
 ## Comprobaciones pendientes
 
 1. Probar la desencapsulación y el ciclo de vida de un elemento temporal del llavero desde macOS.

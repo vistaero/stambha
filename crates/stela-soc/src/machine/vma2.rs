@@ -6,6 +6,7 @@ use crate::virtio_pci::bridge::vma2::{Host, Platform};
 use stela_contracts::dma::{DmaError, Iommu, Port};
 mod ctrr;
 mod bdif;
+mod config_dma;
 use ctrr::AvpCtrr;
 
 pub(super) struct Board {
@@ -14,6 +15,7 @@ pub(super) struct Board {
     pub gic: DeviceId,
     ctrr: DeviceId,
     bdif: Option<DeviceId>,
+    config_dma: DeviceId,
     pci: DeviceId,
     online: u32,
     pub contexts: Vec<Option<u64>>,
@@ -36,6 +38,10 @@ impl AppleDevices {
             return Err(MapError::InvalidSharedView);
         }
         let controller = AvpCtrr::new(&ram, protected)?;
+        let config_dma = self.bus.install(
+            Box::new(config_dma::Config::default()),
+            &[(0x4f_fff8, 8, 0), (0x40_06cc, 32, 8)],
+        )?;
         let ctrr = self.bus.install(Box::new(controller), &[(0x30260000, 0x10000, 0)])?;
         let gic = Gic::install(&mut self.bus, cpus)?;
         let pci = platform.install(&mut self.bus, None)?;
@@ -49,6 +55,7 @@ impl AppleDevices {
             &[(0x20010000, 0x10000, 0)],
         )?;
         self.vma2 = Some(Board {
+            config_dma,
             bdif: None,
             ctrr,
             ids,
@@ -79,6 +86,9 @@ impl Board {
             stream: 0,
             access,
         };
+        bus.device_mut::<config_dma::Config>(self.config_dma)
+            .ok_or(DeviceError::NoDevice)?
+            .service(&mut port);
         if let Some(id) = self.bdif {
             bus.device_mut::<bdif::Aux>(id).ok_or(DeviceError::NoDevice)?.service(&mut port);
         }
@@ -190,6 +200,33 @@ impl MmioDevice for Pl011 {
     }
 }
 
+#[cfg(test)]
+struct Ram([u8; 8192]);
+#[cfg(test)]
+impl Memory for Ram {
+    fn check_range(&mut self, pa: u64, n: usize, _: bool) -> Result<(), DmaError> {
+        if pa.checked_add(n as u64).is_some_and(|end| end <= 8192) {
+            Ok(())
+        } else {
+            Err(DmaError::Memory)
+        }
+    }
+    fn read(&mut self, pa: u64, dst: &mut [u8]) -> bool {
+        if self.check_range(pa, dst.len(), false).is_err() {
+            return false;
+        }
+        dst.copy_from_slice(&self.0[pa as usize..][..dst.len()]);
+        true
+    }
+    fn write(&mut self, pa: u64, src: &[u8]) -> bool {
+        if self.check_range(pa, src.len(), true).is_err() {
+            return false;
+        }
+        self.0[pa as usize..][..src.len()].copy_from_slice(src);
+        true
+    }
+}
+
 #[test]
 fn vma2_psci_start() {
     use stela_drivers::block::RamDisk;
@@ -218,6 +255,18 @@ fn vma2_psci_start() {
     assert!(m.initial_pointer_keys(0).is_some());
     let mut latch = stela_contracts::interrupt::InterruptLatch::new();
     let mut access = Access::new(0, 0, &mut latch);
+    let mut name = Vec::new();
+    for i in 0..8 {
+        let word = m.bus.read(0x4006cc + 4*i, Width::Word, &mut access).unwrap();
+        name.extend_from_slice(&(word as u32).to_le_bytes());
+    }
+    assert_eq!(&name[..14], b"Stambha-x86_64");
+    assert!(name[14..].iter().all(|&b| b == 0));
+    assert!(m.bus.write(0x4006cc, Width::Word, 1, &mut access).is_err());
+    assert!(m.bus.read(0x4ffff8, Width::Double, &mut access).is_err());
+    assert!(m.set_vma2_config_one(Vec::new()).is_err());
+    m.set_vma2_config_one(b"test".to_vec()).unwrap();
+    assert!(m.set_vma2_config_one(b"second".to_vec()).is_err());
     assert_eq!(m.memory_lock(), [None; 4]);
     assert_eq!(m.bus.read(0x302600a0, Width::Double, &mut access), Ok(0x81000000));
     m.bus.write(0x302600b0, Width::Double, 7, &mut access).unwrap();
