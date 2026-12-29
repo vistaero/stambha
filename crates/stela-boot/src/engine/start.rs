@@ -2137,8 +2137,11 @@ fn place_devices(
         bundle::entropy(&mut selectors).unwrap_or_else(|e| output::fatal(e));
         let ids = [u64::from_le_bytes(selectors[..8].try_into().unwrap()),
                    u64::from_le_bytes(selectors[8..].try_into().unwrap())];
-        devices.install_vma2(1, options.dram_base..options.dram_base + (8 << 30), disk, GuestConsole::default(), keys, ids)
+        let (base, bytes) = placement.read_only_region.unwrap_or_else(|| output::fatal("missing VMA2 CTRR"));
+        let limit = base.checked_add(bytes).unwrap_or_else(|| output::fatal("VMA2 CTRR overflow"));
+        devices.install_vma2(1, options.dram_base..options.dram_base + (8 << 30), disk, GuestConsole::default(), keys, ids, base..limit)
             .unwrap_or_else(|e| output::fatal(format_args!("VMA2 device placement {e:?}")));
+        output::arguments(format_args!("VMA2 avp-ctrr prepared [{base:#x},{limit:#x})\n"));
         output::arguments(format_args!("VMA2 GICv3 PSCI PL011 VirtIO root blocks={blocks} block={size}\n"));
         return Placed { devices, restore_usb: None, cacheless_memory: false };
     }

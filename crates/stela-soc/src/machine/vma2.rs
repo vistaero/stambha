@@ -3,12 +3,15 @@ use super::*;
 use crate::uart::ConsoleSink;
 pub(super) use crate::virtio_pci::bridge::vma2::gic::Gic;
 use crate::virtio_pci::bridge::vma2::{Host, Platform};
-use stela_contracts::dma::{Physical, Port};
+use stela_contracts::dma::{DmaError, Iommu, Port};
+mod ctrr;
+use ctrr::AvpCtrr;
 
 pub(super) struct Board {
     pub ids: [u64; 2],
     pub keys: stela_engine::machine::pointer_keys::Bank,
     pub gic: DeviceId,
+    ctrr: DeviceId,
     pci: DeviceId,
     online: u32,
     pub contexts: Vec<Option<u64>>,
@@ -24,11 +27,14 @@ impl AppleDevices {
         console: impl ConsoleSink + 'static,
         keys: stela_engine::machine::pointer_keys::Bank,
         ids: [u64; 2],
+        protected: core::ops::Range<u64>,
     ) -> Result<(), MapError> {
         let platform = Platform::GOLDEN_GATE;
         if self.vma2.is_some() || self.aic.is_some() || ram.start < 0x80000000 || ram.is_empty() {
             return Err(MapError::InvalidSharedView);
         }
+        let controller = AvpCtrr::new(&ram, protected)?;
+        let ctrr = self.bus.install(Box::new(controller), &[(0x30260000, 0x10000, 0)])?;
         let gic = Gic::install(&mut self.bus, cpus)?;
         let pci = platform.install(&mut self.bus, None)?;
         self.bus
@@ -41,6 +47,7 @@ impl AppleDevices {
             &[(0x20010000, 0x10000, 0)],
         )?;
         self.vma2 = Some(Board {
+            ctrr,
             ids,
             keys,
             gic,
@@ -53,18 +60,22 @@ impl AppleDevices {
     }
 }
 impl Board {
+    pub fn lock(&self, bus: &Bus) -> Option<(u64, u64)> {
+        bus.device::<AvpCtrr>(self.ctrr).expect("installed AVP CTRR").lock()
+    }
     pub fn pump(
         &self,
         bus: &mut Bus,
         memory: &mut dyn Memory,
         access: &mut Access<'_>,
     ) -> Result<(), DeviceError> {
+        let mut guard = ctrr::DmaGuard(self.lock(bus));
         let (pci, gic) = bus
             .pair_mut::<Host, Gic>(self.pci, self.gic)
             .ok_or(DeviceError::NoDevice)?;
         let mut port = Port {
             memory,
-            iommu: &mut Physical,
+            iommu: &mut guard,
             stream: 0,
             access,
         };
@@ -195,9 +206,18 @@ fn vma2_psci_start() {
             Ok::<_, ()>(())
         }).unwrap(),
         [11, 12],
+        0x81000000..0x82000000,
     )
     .unwrap();
     assert!(m.initial_pointer_keys(0).is_some());
+    let mut latch = stela_contracts::interrupt::InterruptLatch::new();
+    let mut access = Access::new(0, 0, &mut latch);
+    assert_eq!(m.memory_lock(), [None; 4]);
+    assert_eq!(m.bus.read(0x302600a0, Width::Double, &mut access), Ok(0x81000000));
+    m.bus.write(0x302600b0, Width::Double, 7, &mut access).unwrap();
+    assert_eq!(m.memory_lock()[0], Some((0x81000000, 0x81ffffff)));
+    m.bus.write(0x302600b0, Width::Double, 0, &mut access).unwrap();
+    assert_eq!(m.memory_lock()[0], Some((0x81000000, 0x81ffffff)));
     assert!(m.initial_pointer_keys(2).is_none());
     assert_eq!(m.default_pointer_ids(0), Some([11, 12]));
     assert_eq!(m.default_pointer_ids(1), m.default_pointer_ids(0));

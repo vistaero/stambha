@@ -102,7 +102,7 @@ pub(super) fn load(
             output::fatal("guest image does not fit guest DRAM at its load address");
         }
         #[cfg(feature = "vma2-boot")]
-        if let Some(regions) = entropy_regions {
+        if let Some((regions, _)) = entropy_regions {
             // Same entropy source as the installed bundle. Keep all random
             // bytes out of the FAT image, its digest and the boot log.
             for (pa, size) in regions {
@@ -122,6 +122,9 @@ pub(super) fn load(
         GuestImage {
             entry: options.entry,
             x0: options.x0,
+            #[cfg(feature = "vma2-boot")]
+            read_only_region: entropy_regions.map(|(_, region)| region),
+            #[cfg(not(feature = "vma2-boot"))]
             read_only_region: None,
             core_locks: stela_engine::machine::ctrr::CoreLocks::default(),
             hidden_devices: Vec::new(),
@@ -134,7 +137,7 @@ pub(super) fn load(
 }
 
 #[cfg(feature = "vma2-boot")]
-fn validate_virtual_mac(options: &Options, source: &[u8]) -> Result<[(u64, usize); 2]> {
+fn validate_virtual_mac(options: &Options, source: &[u8]) -> Result<([(u64, usize); 2], (u64, u64))> {
     use stela_loader::{apple_device_tree::DeviceTree, boot_args};
     use stela_soc::virtio_pci::bridge::vma2::Platform;
     let slice = |address: u64, size: usize| {
@@ -192,5 +195,18 @@ fn validate_virtual_mac(options: &Options, source: &[u8]) -> Result<[(u64, usize
         }
         *slot = (tree_pa + prop.value_offset as u64, len);
     }
-    Ok(regions)
+    let collection = stela_loader::kernel_collection::KernelCollection::parse(
+        slice(kc, size as usize).ok_or(refuse!("missing VMA2 collection"))?,
+    ).map_err(|_| refuse!("invalid VMA2 collection header"))?;
+    let exec = collection.segment("__TEXT_EXEC").ok_or(refuse!("missing VMA2 executable"))?;
+    let end = exec.vm_end() - collection.vm_base;
+    if collection.image_bytes() != size || exec.initial_protection != 5
+        || options.entry - kc < exec.vm_address - collection.vm_base
+        || options.entry - kc >= end
+        || collection.segments.iter().any(|s| s.vm_address < exec.vm_end() && s.initial_protection & 2 != 0)
+    {
+        return Err(refuse!("invalid VMA2 read-only kernel layout"));
+    }
+    // Same (base, byte count) convention as the bundle. Include the cache.
+    Ok((regions, (tc, kc + end - tc)))
 }

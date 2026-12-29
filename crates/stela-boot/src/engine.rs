@@ -1528,6 +1528,12 @@ fn finish<H: Host>(
     let drained = machine.devices.with(Drained::take);
     write_guest_output(drained.guest, || true);
     unmodeled_report(machine, drained.unmodeled);
+    #[cfg(feature = "vma2-boot")]
+    if options.virtual_mac() {
+        output::arguments(format_args!(
+            "VMA2 avp-ctrr CPU lock={:x?}\n", machine.cpu.memory_lock[0]
+        ));
+    }
     // Machine answers are counted per access; coprocessor requests are
     // counted among the distinct reports only.
     output::arguments(format_args!(

@@ -1529,6 +1529,10 @@ impl Devices for AppleDevices {
     }
 
     fn memory_lock(&self) -> stela_engine::machine::mmu::MemoryLocks {
+        #[cfg(feature = "vma2-pcie")]
+        if let Some(board) = &self.vma2 {
+            return [board.lock(&self.bus), None, None, None];
+        }
         let Some(device) = self.memory_controller else {
             return [None; stela_soc_data::amcc::GROUPS];
         };
