@@ -1537,6 +1537,10 @@ fn finish<H: Host>(
             output::arguments(format_args!("VMA2 BDIF probes/reads/writes/errors={counts:?}\n"));
         }
         if let Some(stats) = machine.devices.with(|d| d.vma2_config_stats()) {
+            let probes = machine.devices.with(|d| d.vma2_msi_graphics_stats());
+            let io = machine.devices.with(|d| d.vma2_disk_io());
+            output::arguments(format_args!("VMA2 disk services/completions={io:?}\n"));
+            output::arguments(format_args!("VMA2 MSI type/events, GPU id/propose/version={probes:?}\n"));
             let accesses = machine.devices.with(|d| d.vma2_peripheral_stats());
             output::arguments(format_args!("VMA2 PL031/AVP-RTC/IOSurface accesses={accesses:?}\n"));
             output::arguments(format_args!("VMA2 ConfigDMA requests/key/capacity/status/faults={stats:?}\n"));

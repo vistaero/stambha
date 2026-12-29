@@ -3,6 +3,52 @@ use Width::{Double, Word};
 use stela_contracts::interrupt::InterruptLatch;
 
 #[test]
+fn avp_msi_frame_valid_range_and_delivery() {
+    let mut m = test_board();
+    let p = Platform::GOLDEN_GATE;
+    let mut latch = InterruptLatch::new();
+    let mut a = Access::new(0, 0, &mut latch);
+    let frame = p.msi_frame;
+    let msg = frame + 0x40;
+    assert_eq!(m.bus.read(frame + 8, Word, &mut a), Ok(0x80600020));
+    m.bus.write(p.distributor, Word, 1, &mut a).unwrap();
+    m.bus.write(p.distributor + 0x10c, Word, 0x80000001, &mut a).unwrap();
+    m.physical_icc(0, Encoding::new(3, 0, 4, 6, 0), Some(255));
+    m.physical_icc(0, Encoding::new(3, 0, 12, 12, 6), Some(1));
+    for bad in [95, 128] {
+        m.bus.write(msg, Word, bad, &mut a).unwrap();
+    }
+    m.bus.write(msg, Double, 96, &mut a).unwrap();
+    assert!(!m.pins(0).unwrap().fiq);
+    for vector in [96, 127] {
+        m.bus.write(msg, Word, vector, &mut a).unwrap();
+        assert!(m.pins(0).unwrap().fiq);
+        assert_eq!(m.physical_icc(0, Encoding::new(3, 0, 12, 8, 0), None), Some(vector));
+        m.physical_icc(0, Encoding::new(3, 0, 12, 8, 1), Some(vector));
+        assert!(!m.pins(0).unwrap().fiq);
+    }
+    assert_eq!(m.vma2_msi_graphics_stats(), Some(([1, 2], [0; 3])));
+}
+
+#[test]
+fn avp_gpu_without_renderer_declines_version() {
+    let mut m = test_board();
+    let mut latch = InterruptLatch::new();
+    let mut a = Access::new(0, 0, &mut latch);
+    let bar = 0x30201000;
+    for off in [24, 20] {
+        assert_eq!(m.bus.read(bar + off, Word, &mut a), Ok(0));
+    }
+    m.bus.write(bar + 52, Word, 252, &mut a).unwrap();
+    assert_eq!(m.bus.read(bar + 52, Word, &mut a), Ok(0));
+    assert!(m.bus.write(bar + 52, Double, 252, &mut a).is_err());
+    assert!(m.bus.write(bar, Word, 1, &mut a).is_err());
+    m.bus.write(bar, Word, 0, &mut a).unwrap();
+    assert!(m.bus.write(bar, Double, 0, &mut a).is_err());
+    assert_eq!(m.vma2_msi_graphics_stats(), Some(([0; 2], [2, 1, 1])));
+}
+
+#[test]
 fn pl061_idle_buttons_and_masked_output() {
     let mut m = test_board();
     let mut latch = InterruptLatch::new();

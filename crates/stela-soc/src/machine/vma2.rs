@@ -9,6 +9,7 @@ mod bdif;
 mod config_dma;
 mod clocks;
 mod surface;
+mod graphics;
 mod buttons;
 #[cfg(test)]
 mod peripheral_tests;
@@ -24,6 +25,7 @@ pub(super) struct Board {
     aes: DeviceId,
     rtc: DeviceId,
     mapper: DeviceId,
+    graphics: DeviceId,
     buttons: DeviceId,
     pci: DeviceId,
     online: u32,
@@ -32,6 +34,16 @@ pub(super) struct Board {
 }
 
 impl AppleDevices {
+    pub fn vma2_disk_io(&self) -> Option<[u64; 2]> {
+        self.bus.device::<Host>(self.vma2.as_ref()?.pci)?.disk_io()
+    }
+
+    pub fn vma2_msi_graphics_stats(&self) -> Option<([u64; 2], [u64; 3])> {
+        let b = self.vma2.as_ref()?;
+        Some((self.bus.device::<Gic>(b.gic)?.msi_stats,
+              self.bus.device::<graphics::Graphics>(b.graphics)?.probes))
+    }
+
     pub fn vma2_peripheral_stats(&self) -> Option<[u64; 3]> {
         let b = self.vma2.as_ref()?;
         let [pl, avp] = self.bus.device::<clocks::Clocks>(b.rtc)?.accesses;
@@ -54,6 +66,8 @@ impl AppleDevices {
             return Err(MapError::InvalidSharedView);
         }
         let controller = AvpCtrr::new(&ram, protected)?;
+        let graphics = self.bus.install(Box::new(graphics::Graphics::default()),
+            &[(0x30200000, 0x10000, 0)])?;
         let buttons = self.bus.install(Box::new(buttons::Buttons::default()),
             &[(0x20060000, 0x1000, 0)])?;
         let clocks = wall.map_or_else(clocks::Clocks::default, |w| {
@@ -100,6 +114,7 @@ impl AppleDevices {
             &[(0x20010000, 0x10000, 0)],
         )?;
         self.vma2 = Some(Board {
+            graphics,
             buttons,
             rtc,
             mapper,

@@ -976,6 +976,38 @@ el registro de tipo del marco MSI (`type & kTypeRegisterValidMask`) y
 el dispositivo APV_GFX. Ningún arranque llegó a ADIProvisioningEnd.
 La comparación de AUX con la copia previa dio contenido idéntico.
 
+### VMA2, MSI, detección gráfica y disco raíz (26B131, v41 a v45)
+
+El marco MSI publica el bit válido, SPI inicial 96 y 32 vectores. La prueba
+local comprueba ambos extremos, reconocimiento y fin de interrupción.
+APV_GFX permite el sondeo de 32 bits y la desactivación del controlador.
+La versión cero indica que no hay procesador de comandos PVG disponible.
+Faltan renderizado, mapeo de superficies en el anfitrión e interrupciones
+gráficas. El transporte VirtIO del disco sigue usando INTx.
+
+La v41 llegó a esperar un medio Apple_HFS. Para reproducir la v42 se
+añadió `rd=uuid boot-uuid=<grupo del volumen instalado>` a los argumentos
+de la copia temporal. Desde la v43 también se rellenó en la copia la
+propiedad vacía `/chosen/apfs-preboot-uuid` con el mismo UUID y un NUL
+(37 bytes). El EFI no contiene identificadores específicos de la VM.
+En v42 hubo un rechazo DMA. Con v43 y v44 el disco completó nueve
+lecturas, sin que se publicara el volumen raíz.
+
+La v45 anuncia VIRTIO_BLK_F_BLK_SIZE y verifica las cabeceras GPT de
+4 KiB dentro de la partición de 512 bytes. La capacidad termina en la
+cabecera secundaria y las solicitudes siguen contando sectores de 512.
+En dos arranques independientes con la misma capa temporal se registraron
+745 servicios y 745 finalizaciones, una lectura del tipo MSI, cero mensajes
+MSI y la secuencia de GPU de dos lecturas, propuesta y consulta de versión.
+AppleFileSystemDriver publicó Macintosh HD como disk3s1 en ambos.
+
+APFS no encontró el hash raíz y el manifiesto reenviados por el cargador
+ni `root-snapshot-name`. Ambos arranques terminaron en
+`apfs_vfsops.c:2921` al seleccionar la instantánea, antes de ADI.
+Revisar la entrega de los metadatos auténticos de Preboot por la ruta
+VMA2 en comparación con `stela-loader/src/boot_bundle.rs`. El fallo no
+demuestra que el volumen original tenga el sello dañado.
+
 ## Comprobaciones pendientes
 
 1. Probar la desencapsulación y el ciclo de vida de un elemento temporal del llavero desde macOS.

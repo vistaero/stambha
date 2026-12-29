@@ -157,6 +157,10 @@ impl Host {
     pub fn disk_irq(&self) -> bool {
         self.disk.as_ref().is_some_and(|d| d.function.interrupt())
     }
+
+    pub(crate) fn disk_io(&self) -> Option<[u64; 2]> {
+        Some(self.disk.as_ref()?.io)
+    }
     /// Level of slot zero INTA, in GIC INTID space (not AIC numbering).
     pub fn intx(&self) -> (u32, bool) {
         (self.platform.interrupt_base, self.endpoint.interrupt())
