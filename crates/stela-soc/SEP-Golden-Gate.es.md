@@ -761,8 +761,83 @@ es [0x50000000, 0x7fff0000). El [modelo de QEMU](https://github.com/qemu/qemu/bl
 inicia RAM en 0x70000000 y usa una ventana PCI menor. Combinar esa base
 con la ventana original de 26B131 solaparía 268369920 bytes con 8 GiB
 de RAM. Es una incompatibilidad entre dos mapas hipotéticamente combinados.
-La base efectiva y los ajustes de firmware de Golden Gate quedan por
-confirmar antes de montar memoria para VMA2.
+La ruta experimental sitúa la RAM en 0x80000000, al final de arm-io.
+Queda por confirmar la base que usaría el firmware de Apple.
+
+## Ensayo de arranque VMA2 en Stambha
+
+El inventario permite generar una imagen de ejecución con un segundo argumento.
+Usa una ruta de salida nueva y comprueba los componentes frente al manifiesto
+del IPSW. Esa comprobación local no certifica el arranque ante Apple.
+
+```text
+cargo run --locked -p stela-loader --example vma2_inventory -- <IPSW> <source.bin>
+cargo test --locked -p stela-soc --features vma2-pcie,j473-pcie --lib
+```
+
+Compilar stela-boot para x86_64-unknown-uefi con la opción `vma2-boot`.
+En un medio de pruebas colocar `source.bin` junto a `EFI/stela/stela.cfg`.
+Usar `--system --storage <destino>` y los cuatro parámetros impresos por
+`VMA2 raw`. Para la primera prueba se añadió `--budget 30000000` y se
+aislaron las escrituras en una capa qcow2 nueva. La opción `vma2-probe`
+sigue siendo un ensayo independiente de preparación en memoria.
+
+La imagen de ejecución describe un procesador y 8 GiB. La placa utiliza
+el distribuidor y los redistribuidores GICv3, las interfaces ICC de ambos grupos,
+PSCI por HVC, salida PL011 y una cola de disco en el segundo dispositivo
+PCI. El identificador y la variante del disco raíz siguen el
+[modelo VMApple de QEMU](https://github.com/qemu/qemu/blob/master/hw/vmapple/virtio-blk.c).
+El modelo de disco admite bloques de 512 o 4096 bytes y exige peticiones
+alineadas con el tamaño del bloque físico. El disco auxiliar, la pantalla
+virtual y la topología multinúcleo del invitado quedan pendientes.
+
+Para 26B131, la RAM comienza en `0x80000000` y la colección se carga en
+`0x81004000`. El desplazamiento respecto del comienzo de un bloque de
+32 MiB coincide con el de la dirección virtual de enlace. El código de
+arranque construye las primeras tablas con bloques de ese tamaño. Si se
+carga directamente en la base de la RAM, el salto a direcciones virtuales
+falla. El cargador retira las recetas de propiedades que han quedado sin
+resolver antes de calcular la longitud del árbol que leerá XNU.
+
+En la v24 XNU rechazó la caché de confianza por estar tras el kernel.
+La v25 situó tanto el árbol como la caché antes del kernel. Falló la
+lectura en `0xfffffe0006f8aae0`, cuatro bytes tras el inicio del árbol.
+La v26 sitúa solo la caché en `0x80f94000` y el árbol tras la colección.
+La [inicialización de memoria de XNU](https://github.com/apple-oss-distributions/xnu/blob/main/osfmk/arm64/arm_vm_init.c)
+incluye el árbol en EXTRADATA únicamente si SecureDTIsLockedDown() lo indica.
+El inventario compara el módulo de la caché con los bytes de la IPSW.
+
+La [cabecera pública de XNU](https://github.com/apple-oss-distributions/xnu/blob/main/osfmk/arm64/hv_hvc.h)
+da nombre a las llamadas de autenticación de punteros. En esta prueba
+`SET_INITIAL_STATE` instala las cinco parejas generadas para este arranque.
+La devolución de dos identificadores locales por `GET_DEFAULT_KEYS` en
+x2 y x3 es una interpretación experimental del punto de llamada de 26B131.
+Falta validar su uso posterior al cambiar de contexto. El motor conserva
+las comprobaciones de autenticación. Estas claves son independientes del
+SEP, de la identidad de la plataforma y de los servicios de Apple.
+
+La línea `ENTRY` describe la entrada prevista. Comprobar además el contador
+de instrucciones y el motivo de parada antes de atribuir progreso al kernel.
+Para evaluar ADI hace falta llegar a los servicios de macOS y verificar el
+modelo y los eventos del mismo arranque.
+
+### Resultado de la prueba con 26B131
+
+La v26 llegó a PL011 e informó de una instrucción sin implementar en
+`0xfffffe000a7f7c54` (`msr ICC_BPR0_EL1, xzr`). La v27 añadió la ruta
+FIQ del grupo 0 y separó el reconocimiento y el fin de interrupción de
+ambos grupos. Queda pendiente la preempción anidada según BPR.
+
+La v27 imprimió `Darwin Kernel Version 27.2.0` para RELEASE_ARM64_VMAPPLE
+y `VM bootstrap done`. Las 516220 páginas libres y 8068 cableadas suman
+524288 páginas de 16 KiB (8 GiB). El primer acceso sin dispositivo fue
+una lectura en `0x30260000` desde `0xfffffe000a098f88`. El árbol de la
+imagen identifica `avp-ctrr` con `reg = (0x20260000, 0x10000)` relativo
+a arm-io en `0x10000000`. Tras otra excepción XNU informó de gPanicBase
+sin inicializar. La ejecución terminó por el límite de 30 millones de
+bloques. Hay que determinar el contrato de protección de memoria y
+verificar su aplicación antes de aceptar ese dispositivo como operativo.
+No se observó montaje del disco raíz ni ejecución de ADI en esta prueba.
 
 ## Comprobaciones pendientes
 
