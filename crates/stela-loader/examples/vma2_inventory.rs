@@ -145,6 +145,19 @@ fn inspect(ipsw: &mut Ipsw, id: &Value) -> Result<()> {
         let staged = DeviceTree::parse(&boot.image[adt..adt + args.device_tree_length as usize])?;
         assert_eq!(staged.node("/cpus").unwrap().children.len(), 8);
         assert_eq!(args.phys_base, vma2::BASE);
+        for (name, expected) in [("dram-base", args.phys_base), ("dram-size", args.mem_size)] {
+            assert_eq!(
+                staged.property("/chosen", name).and_then(|p| p.as_u64()),
+                Some(expected)
+            );
+        }
+        for (name, len) in [("random-seed", 256), ("cl4-entropy", 192)] {
+            let slot = staged.locate("/chosen", name)?;
+            assert_eq!(slot.value_bytes, len);
+            assert!(slot.value_offset + len <= args.device_tree_length as usize);
+            let offset = adt + slot.value_offset;
+            assert!(boot.image[offset..offset + len].iter().all(|&b| b == 0));
+        }
         assert_eq!(args.mem_size_actual, args.mem_size);
         let map = staged.node("/chosen/memory-map").unwrap();
         for (key, address) in [

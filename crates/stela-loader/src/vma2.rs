@@ -74,6 +74,7 @@ pub fn prepare(tree: &[u8], kernel: &[u8], trust: &[u8], ram: u64, cpus: u32) ->
         "incomplete VMA2 CPU topology"
     );
     dt.set_property("/memory", "reg", region(BASE, ram))?;
+    dt.set_property("/chosen", "dram-base", BASE.to_le_bytes().to_vec())?;
     dt.set_property("/chosen", "dram-size", ram.to_le_bytes().to_vec())?;
     for (key, value) in [("chip-id", 0xfe00u32), ("board-id", 0x20)] {
         require!(
@@ -136,6 +137,7 @@ pub fn prepare(tree: &[u8], kernel: &[u8], trust: &[u8], ram: u64, cpus: u32) ->
     let args = boot_args::encode(&boot_args::BootArgs {
         revision: boot_args::REVISION,
         version: boot_args::VERSION,
+        command_line: "-v serial=3".into(),
         phys_base: BASE,
         virt_base: virt,
         mem_size: ram,
