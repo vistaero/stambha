@@ -925,6 +925,28 @@ Sin esa parada, la v35 terminó en AppleS8000AES al leer `0x30230000`
 desde `0xfffffe00086ff3fc`. El controlador anunció dos regiones de
 0x4000 bytes en `0x30220000` y `0x30230000`. No hubo prueba de ADI.
 
+### AppleS8000AES en VMA2, 26B131
+
+La v37 reutiliza el motor AES existente con dos regiones de 16 KiB en
+`0x30220000` y `0x30230000`. El árbol de Golden Gate contiene
+`aes,s8000`, versión 3, y la pareja de interrupción (50, 1) del GIC.
+El modelo usa 36 bits para las direcciones. El DMA físico pasa por la
+protección CTRR y el GIC recibe el nivel de la línea 50 incluso al
+reconocer una interrupción sin añadir comandos a la cola. Las claves
+de hardware permanecen deshabilitadas. La prueba
+`vma2_aes_software_key_dma_ctrr_and_gic` verifica un bloque AES-128
+con clave de software, la interrupción de fin de comando, su retirada
+y el rechazo de una escritura en la zona del kernel.
+
+En tres arranques con el mismo EFI, AppleS8000AES anunció ambas regiones,
+versión 3 y ancho 36. No se repitió el fallo en `0x30230000`. La v37
+se detuvo en AppleParavirtIOSurface al leer `0x30211028`. Dos arranques
+con un punto de parada en el retorno de AppleS8000AESAccelerator::start
+(`0xfffffe00086fcbb8`, medio v38) fallaron antes de alcanzarlo, uno al
+escribir en `0x20050010` (PL031) y otro al leer `0x30240018` (avp-rtc).
+El orden de inicio varía. No quedaron confirmados el retorno del
+controlador, una transferencia AES iniciada por macOS ni el resultado de ADI.
+
 ## Comprobaciones pendientes
 
 1. Probar la desencapsulación y el ciclo de vida de un elemento temporal del llavero desde macOS.

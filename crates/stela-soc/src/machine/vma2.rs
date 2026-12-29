@@ -16,6 +16,7 @@ pub(super) struct Board {
     ctrr: DeviceId,
     bdif: Option<DeviceId>,
     config_dma: DeviceId,
+    aes: DeviceId,
     pci: DeviceId,
     online: u32,
     pub contexts: Vec<Option<u64>>,
@@ -38,6 +39,25 @@ impl AppleDevices {
             return Err(MapError::InvalidSharedView);
         }
         let controller = AvpCtrr::new(&ram, protected)?;
+        // The VMA2 ADT has no DART stream, PMGR or hardware UID provider.
+        // Feed the existing S8000 FIFO through the board's protected DMA port.
+        let config = stela_soc_data::aes::Config {
+            version: 3,
+            address_width: stela_soc_data::aes::DEFAULT_ADDRESS_WIDTH,
+            key_disable: stela_soc_data::aes::KeyDisable {
+                bytes: 0x4000,
+                word: 0,
+                keys: [None; 3],
+            },
+        };
+        let engine = Aes::new(config, None, None).map_err(|_| MapError::InvalidSharedView)?;
+        let aes = self.bus.install(
+            Box::new(engine),
+            &[
+                (Platform::AES_REGS, crate::aes::BLOCK_BYTES, 0),
+                (Platform::AES_DISABLE, config.key_disable.bytes, crate::aes::BLOCK_BYTES),
+            ],
+        )?;
         let config_dma = self.bus.install(
             Box::new(config_dma::Config::default()),
             &[(0x4f_fff8, 8, 0), (0x40_06cc, 32, 8)],
@@ -55,6 +75,7 @@ impl AppleDevices {
             &[(0x20010000, 0x10000, 0)],
         )?;
         self.vma2 = Some(Board {
+            aes,
             config_dma,
             bdif: None,
             ctrr,
@@ -92,10 +113,17 @@ impl Board {
         if let Some(id) = self.bdif {
             bus.device_mut::<bdif::Aux>(id).ok_or(DeviceError::NoDevice)?.service(&mut port);
         }
+        let aes = bus.device_mut::<Aes>(self.aes).ok_or(DeviceError::NoDevice)?;
+        if aes.pending() {
+            aes.run(&mut port).map_err(describe_transfer)?;
+        }
+        // A write-one-to-clear can remove the level without queuing work.
+        let aes_irq = aes.irq_level();
         let (pci, gic) = bus
             .pair_mut::<Host, Gic>(self.pci, self.gic)
             .ok_or(DeviceError::NoDevice)?;
         let done = pci.service(&mut port);
+        gic.line(Platform::AES_IRQ as usize, aes_irq);
         let (id, level) = pci.intx();
         gic.line(id as usize, level);
         gic.line(id as usize + 1, pci.disk_irq());
@@ -227,8 +255,8 @@ impl Memory for Ram {
     }
 }
 
-#[test]
-fn vma2_psci_start() {
+#[cfg(test)]
+fn test_board() -> AppleDevices {
     use stela_drivers::block::RamDisk;
     struct Sink;
     impl ConsoleSink for Sink {
@@ -253,6 +281,50 @@ fn vma2_psci_start() {
     )
     .unwrap();
     assert!(m.initial_pointer_keys(0).is_some());
+    m
+}
+
+#[test]
+fn vma2_aes_software_key_dma_ctrr_and_gic() {
+    let mut m = test_board();
+    let mut latch = stela_contracts::interrupt::InterruptLatch::new();
+    let mut access = Access::new(0, 0, &mut latch);
+    let mut ram = stela_contracts::dma::test_support::Ram::new(0x80ff_c000, 0x8000);
+    let base = Platform::AES_REGS;
+    assert_eq!(m.bus.read(Platform::AES_DISABLE, Width::Word, &mut access), Ok(15));
+    // Enable SPI 50 in group zero on CPU 0.
+    let dist = Platform::GOLDEN_GATE.distributor;
+    m.bus.write(dist, Width::Word, 1, &mut access).unwrap();
+    m.bus.write(dist + 0x104, Width::Word, 1 << 18, &mut access).unwrap();
+    m.physical_icc(0, Encoding::new(3, 0, 4, 6, 0), Some(255));
+    m.physical_icc(0, Encoding::new(3, 0, 12, 12, 6), Some(1));
+    let mut send = |m: &mut AppleDevices, ram: &mut dyn Memory, off, value| {
+        m.bus.write(base + off, Width::Word, value, &mut access).unwrap();
+        m.vma2.as_ref().unwrap().pump(&mut m.bus, ram, &mut access).unwrap();
+    };
+    send(&mut m, &mut ram, 0x1c, 0x20);
+    send(&mut m, &mut ram, 8, 1);
+    // AES-128 ECB, all-zero software key and plaintext, then interrupting FLAG.
+    for word in [0x1010_0000, 0, 0, 0, 0, 0x5000_0010, 0, 0x80ff_c000, 0x80ff_d000, 0x8800_002a] {
+        send(&mut m, &mut ram, 0x200, word);
+    }
+    assert_eq!(&ram.bytes[0x1000..0x1010], &[0x66,0xe9,0x4b,0xd4,0xef,0x8a,0x2c,0x3b,
+        0x88,0x4c,0xfa,0x59,0xca,0x34,0x2b,0x2e]);
+    assert!(m.pins(0).unwrap().fiq);
+    send(&mut m, &mut ram, 0x18, 0x20);
+    assert!(!m.pins(0).unwrap().fiq);
+    m.bus.write(0x302600b0, Width::Double, 7, &mut access).unwrap();
+    for word in [0x5000_0010, 0, 0x80ff_c000, 0x8100_0000] {
+        m.bus.write(base + 0x200, Width::Word, word, &mut access).unwrap();
+    }
+    m.vma2.as_ref().unwrap().pump(&mut m.bus, &mut ram, &mut access).unwrap();
+    assert_eq!(&ram.bytes[0x4000..0x4010], &[0;16]);
+    assert_ne!(m.bus.read(base + 0x18, Width::Word, &mut access).unwrap() & 16, 0);
+}
+
+#[test]
+fn vma2_psci_start() {
+    let mut m = test_board();
     let mut latch = stela_contracts::interrupt::InterruptLatch::new();
     let mut access = Access::new(0, 0, &mut latch);
     let mut name = Vec::new();
