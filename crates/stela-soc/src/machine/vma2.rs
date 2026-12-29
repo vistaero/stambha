@@ -6,6 +6,7 @@ use crate::virtio_pci::bridge::vma2::{Host, Platform};
 use stela_contracts::dma::{Physical, Port};
 
 pub(super) struct Board {
+    pub ids: [u64; 2],
     pub keys: stela_engine::machine::pointer_keys::Bank,
     pub gic: DeviceId,
     pci: DeviceId,
@@ -22,6 +23,7 @@ impl AppleDevices {
         disk: Box<dyn BlockDevice>,
         console: impl ConsoleSink + 'static,
         keys: stela_engine::machine::pointer_keys::Bank,
+        ids: [u64; 2],
     ) -> Result<(), MapError> {
         let platform = Platform::GOLDEN_GATE;
         if self.vma2.is_some() || self.aic.is_some() || ram.start < 0x80000000 || ram.is_empty() {
@@ -39,6 +41,7 @@ impl AppleDevices {
             &[(0x20010000, 0x10000, 0)],
         )?;
         self.vma2 = Some(Board {
+            ids,
             keys,
             gic,
             pci,
@@ -95,6 +98,10 @@ impl Board {
         };
         let cpu = arg(target) as usize;
         Some(match fid {
+            // XNU osfmk/arm64/hv_hvc.h. The PAC service probe has no
+            // side effects. Do not claim any unimplemented CPU/OEM service.
+            0xc10000f0 => 0,
+            _ if matches!(fid >> 24, 0x80 | 0x81 | 0x83 | 0x86 | 0xc0 | 0xc1 | 0xc3 | 0xc6) => u64::MAX,
             0x84000000 => 0x10000,
             0x8400000a => {
                 if supported(arg(target)) {
@@ -187,10 +194,17 @@ fn vma2_psci_start() {
             b.fill(7);
             Ok::<_, ()>(())
         }).unwrap(),
+        [11, 12],
     )
     .unwrap();
     assert!(m.initial_pointer_keys(0).is_some());
     assert!(m.initial_pointer_keys(2).is_none());
+    assert_eq!(m.default_pointer_ids(0), Some([11, 12]));
+    assert_eq!(m.default_pointer_ids(1), m.default_pointer_ids(0));
+    assert_eq!(m.default_pointer_ids(2), None);
+    assert_eq!(m.psci(0, [0xc10000f0, 0, 0, 0]), Some(0));
+    assert_eq!(m.psci(0, [0x8300ff01, 0, 0, 0]), Some(u64::MAX));
+    assert_eq!(m.psci(0, [0xc1000006, 0, 0, 0]), Some(u64::MAX));
     let args = [0xc4000003, 1, 0x80000000, 0x1234];
     assert_eq!(
         m.psci(0, [0xc4000003, 1, 0x40000000, 0]),

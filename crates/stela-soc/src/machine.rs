@@ -1389,6 +1389,12 @@ impl Devices for AppleDevices {
     }
 
     #[cfg(feature = "vma2-pcie")]
+    fn default_pointer_ids(&mut self, cpu: usize) -> Option<[u64; 2]> {
+        let board = self.vma2.as_ref()?;
+        (cpu < board.contexts.len()).then_some(board.ids)
+    }
+
+    #[cfg(feature = "vma2-pcie")]
     fn psci(&mut self, _cpu: usize, args: [u64; 4]) -> Option<u64> {
         self.vma2.as_mut()?.call(args, &mut self.starts, &mut self.reset)
     }

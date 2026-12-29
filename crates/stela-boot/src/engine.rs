@@ -148,6 +148,14 @@ impl core::ops::Deref for Options {
     }
 }
 
+#[cfg(feature = "vma2-boot")]
+impl Options {
+    fn virtual_mac(&self) -> bool {
+        !self.bundle && self.dram_base == stela_loader::vma2::BASE
+            && (self.dram_base..self.dram_base + stela_loader::vma2::BLOCK).contains(&self.load)
+    }
+}
+
 impl core::ops::DerefMut for Options {
     fn deref_mut(&mut self) -> &mut System {
         &mut self.system

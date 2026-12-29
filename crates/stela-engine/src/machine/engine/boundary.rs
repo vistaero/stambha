@@ -641,6 +641,9 @@ pub trait Devices {
     fn initial_pointer_keys(&mut self, _cpu: usize) -> Option<crate::machine::pointer_keys::Bank> {
         None
     }
+    fn default_pointer_ids(&mut self, _cpu: usize) -> Option<[u64; 2]> {
+        None
+    }
     /// Only virtual boards with a PSCI conduit consume HVC #0.
     fn psci(&mut self, _cpu: usize, _args: [u64; 4]) -> Option<u64> { None }
     fn start_context(&mut self, _cpu: usize) -> Option<u64> { None }

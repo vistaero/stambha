@@ -185,6 +185,17 @@ impl<H: Host, D: Devices> Machine<H, D> {
             self.cpu.state.x[0] = 0;
             return self.next();
         }
+        // VMAPPLE_PAC_GET_DEFAULT_KEYS. XNU saves x2 and x3 as opaque
+        // per-boot selectors. The CPU key bank remains private.
+        if matches!(operation, ExceptionOperation::HypervisorCall { immediate: 0 })
+            && self.cpu.pstate.el == 2 && !self.cpu.hcr(HCR_HCD)
+            && self.cpu.state.x[0] == 0xc1000001
+            && let Some(ids) = self.devices.default_pointer_ids(self.current)
+        {
+            self.cpu.state.x[2..4].copy_from_slice(&ids);
+            self.cpu.state.x[0] = 0;
+            return self.next();
+        }
         if matches!(operation, ExceptionOperation::HypervisorCall { immediate: 0 })
             && self.cpu.pstate.el != 0 && !self.cpu.hcr(HCR_HCD)
             && let Some(result) = self.devices.psci(self.current, self.cpu.state.x[..4].try_into().unwrap())

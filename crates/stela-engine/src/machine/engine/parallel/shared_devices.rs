@@ -1350,6 +1350,9 @@ impl<D: Devices> Devices for SharedDevices<D> {
     fn initial_pointer_keys(&mut self, cpu: usize) -> Option<crate::machine::pointer_keys::Bank> {
         self.with(|devices| devices.initial_pointer_keys(cpu))
     }
+    fn default_pointer_ids(&mut self, cpu: usize) -> Option<[u64; 2]> {
+        self.with(|devices| devices.default_pointer_ids(cpu))
+    }
     fn psci(&mut self, cpu: usize, args: [u64; 4]) -> Option<u64> {
         let now = self.board.now.load(Ordering::Acquire);
         self.changing(Call::Other, cpu, now, |devices, _| devices.psci(cpu, args))

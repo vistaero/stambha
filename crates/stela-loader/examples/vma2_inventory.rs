@@ -173,7 +173,9 @@ fn inspect(ipsw: &mut Ipsw, id: &Value) -> Result<()> {
         let header = &boot.image[start..start + 8];
         assert_eq!(u32::from_le_bytes(header[..4].try_into()?), 1);
         let module = start + u32::from_le_bytes(header[4..].try_into()?) as usize;
-        assert_eq!(adt + args.device_tree_length as usize, start);
+        assert_eq!(start, 0);
+        assert!(boot.load + adt as u64 >= boot.kernel_pa + KernelCollection::parse(&bytes)?.image_bytes());
+        assert!(adt + args.device_tree_length as usize <= off);
         assert!(module >= start + 8 && module + trust.len() <= (boot.kernel_pa - boot.load) as usize);
         assert!(boot.image[module..module + trust.len()] == trust);
         // Optional single-PE execution image for the hosted firmware's raw

@@ -110,16 +110,17 @@ pub fn prepare(tree: &[u8], kernel: &[u8], trust: &[u8], ram: u64, cpus: u32) ->
     let cache = trust_cache::compose(&[trust])?;
     let virt = kc.vm_base & !(BLOCK - 1);
     let kernel_pa = BASE + (kc.vm_base - virt);
-    // Keep the device tree adjacent to the trust cache below segLOWEST.
+    // On VMA2 only the trust cache is mapped below segLOWEST. Keep
+    // the device tree with the boot arguments above the collection.
     // Preserve the kernel's offset in its initial translation block.
     let len = dt.encoded_bytes();
     let tc = kernel_pa
         .checked_sub(end(0, cache.len() as u64, limit)?)
         .ok_or(refuse!("VMA2 trust cache underflow"))?;
-    let adt = tc.checked_sub(len as u64).ok_or(refuse!("VMA2 tree underflow"))?;
-    let load = adt & !(PAGE - 1);
+    let load = tc;
     require!(load >= BASE, "VMA2 metadata does not fit before kernel");
-    let x0 = end(kernel_pa, kc.image_bytes(), limit)?;
+    let adt = end(kernel_pa, kc.image_bytes(), limit)?;
+    let x0 = end(adt, len as u64, limit)?;
     let top = end(x0, boot_args::BYTES as u64, limit)?;
     require!(
         top - BASE <= MAX_IMAGE && kc.vm_base.checked_add(ram).is_some(),
