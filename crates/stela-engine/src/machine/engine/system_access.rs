@@ -911,7 +911,7 @@ impl<H: Host, D: Devices> Machine<H, D> {
             return Ok(());
         }
         if self.cpu.pstate.el != 0 && encoding.op0() == 3 && encoding.op1() == 0
-            && matches!((encoding.crn(),encoding.crm()), (12,11|12)|(4,6))
+            && matches!((encoding.crn(),encoding.crm()), (12,8|11|12)|(4,6))
         {
             let write = (access.direction() == Direction::Write).then(|| match access.rt() {
                 31 => 0,

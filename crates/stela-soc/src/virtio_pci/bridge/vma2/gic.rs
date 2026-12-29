@@ -5,6 +5,7 @@ use stela_compiler::aarch64::system::registers::Encoding;
 
 #[derive(Clone, Default)]
 struct Bank {
+    group1: u32,
     enabled: u32,
     pending: u32,
     active: u32,
@@ -15,7 +16,8 @@ struct Bank {
 struct Pe {
     local: Bank,
     mask: u8,
-    group: bool,
+    group: [bool; 2],
+    bpr: [u8; 2],
     asleep: bool,
 }
 pub struct Gic {
@@ -60,9 +62,9 @@ impl Gic {
             b.level &= !mask;
         }
     }
-    fn candidate(&self, cpu: usize) -> Option<usize> {
+    fn candidate(&self, cpu: usize, group: usize) -> Option<usize> {
         let pe = self.pe.get(cpu)?;
-        if pe.asleep || !pe.group || self.ctl & 2 == 0 {
+        if pe.asleep || !pe.group[group] || self.ctl & (1 << group) == 0 {
             return None;
         }
         let mut best = None;
@@ -70,6 +72,7 @@ impl Gic {
         for i in 0..4 {
             let b = if i == 0 { &pe.local } else { &self.shared[i] };
             let mut bits = (b.pending | b.level) & b.enabled & !b.active;
+            bits &= if group == 1 { b.group1 } else { !b.group1 };
             while bits != 0 {
                 let bit = bits.trailing_zeros() as usize;
                 bits &= bits - 1;
@@ -83,14 +86,17 @@ impl Gic {
         best
     }
     pub fn irq(&self, cpu: usize) -> bool {
-        self.candidate(cpu).is_some()
+        self.candidate(cpu, 1).is_some()
+    }
+    pub fn fiq(&self, cpu: usize) -> bool {
+        self.candidate(cpu, 0).is_some()
     }
     pub fn serves(e: Encoding) -> bool {
         e.op0() == 3
             && e.op1() == 0
             && matches!(
                 (e.crn(), e.crm(), e.op2()),
-                (4, 6, 0) | (12, 12, 0..=5 | 7) | (12, 11, 1 | 5)
+                (4, 6, 0) | (12, 8, 0..=3) | (12, 12, 0..=7) | (12, 11, 1 | 5 | 7)
             )
     }
     pub fn register(&mut self, cpu: usize, e: Encoding, w: Option<u64>) -> Option<u64> {
@@ -105,16 +111,25 @@ impl Gic {
                 }
                 self.pe[cpu].mask as u64
             }
-            (12, 12, 7) => {
+            (12, 8 | 12, 3) => {
+                let group = usize::from(e.crm() == 12);
+                let point = &mut self.pe[cpu].bpr[group];
                 if w.is_some() {
-                    self.pe[cpu].group = v & 1 != 0;
+                    *point = (v & 7) as u8;
                 }
-                self.pe[cpu].group as u64
+                u64::from((*point).max(2 + group as u8))
+            }
+            (12, 12, 6 | 7) => {
+                let enable = &mut self.pe[cpu].group[usize::from(e.op2() == 7)];
+                if w.is_some() {
+                    *enable = v & 1 != 0;
+                }
+                *enable as u64
             }
             (12, 12, 5) => 7,
             (12, 12, 4) => 4 << 8,
-            (12, 12, 0 | 2) if w.is_none() => {
-                let Some(id) = self.candidate(cpu) else {
+            (12, 8 | 12, 0 | 2) if w.is_none() => {
+                let Some(id) = self.candidate(cpu, usize::from(e.crm() == 12)) else {
                     return Some(1023);
                 };
                 if e.op2() == 0 {
@@ -128,24 +143,28 @@ impl Gic {
                 }
                 id as u64
             }
-            (12, 11 | 12, 1) if w.is_some() && v < 128 => {
+            (12, 8 | 11 | 12, 1) if w.is_some() && v < 128 => {
                 let b = if v < 32 {
                     &mut self.pe[cpu].local
                 } else {
                     &mut self.shared[v as usize / 32]
                 };
-                b.active &= !(1 << (v % 32));
+                let bit = 1 << (v % 32);
+                if e.crm() == 11 || (b.group1 & bit != 0) == (e.crm() == 12) {
+                    b.active &= !bit;
+                }
                 0
             }
-            (12, 11, 5) if w.is_some() => {
+            (12, 11, 5 | 7) if w.is_some() => {
                 for (i, p) in self.pe.iter_mut().enumerate() {
                     let target = if v & (1 << 40) != 0 {
                         i != cpu
                     } else {
                         i / 16 == ((v >> 44) & 15) as usize && v & (1 << (i % 16)) != 0
                     };
-                    if target {
-                        p.local.pending |= 1 << ((v >> 24) & 15);
+                    let bit = 1 << ((v >> 24) & 15);
+                    if target && (p.local.group1 & bit != 0) == (e.op2() == 5) {
+                        p.local.pending |= bit;
                     }
                 }
                 0
@@ -241,7 +260,12 @@ impl Gic {
             return u64::from_le_bytes(bytes);
         }
         let field = match reg & !127 {
-            0x80 => return 0xffff_ffff,
+            0x80 => {
+                if w.is_some() {
+                    b.group1 = v as u32;
+                }
+                return u64::from(b.group1);
+            }
             0x100 | 0x180 => &mut b.enabled,
             0x200 | 0x280 => &mut b.pending,
             0x300 | 0x380 => &mut b.active,
@@ -294,6 +318,7 @@ impl MmioDevice for Gic {
 #[test]
 fn vma2_spi_route_ack_eoi() {
     let mut g = Gic::new(2);
+    g.access(0x88, Width::Word, Some(2));
     g.access(0, Width::Word, Some(2));
     g.access(0x108, Width::Word, Some(2));
     g.access(0x6208, Width::Double, Some(1));
@@ -312,4 +337,23 @@ fn vma2_spi_route_ack_eoi() {
     assert!(g.irq(1));
     g.line(65, false);
     assert!(!g.irq(1));
+}
+
+#[test]
+fn vma2_group_zero_fiq() {
+    let mut g = Gic::new(1);
+    let reg = |m, op| Encoding::new(3, 0, 12, m, op);
+    g.access(0, Width::Word, Some(1));
+    g.access(0x108, Width::Word, Some(2));
+    assert_eq!(g.register(0, reg(8, 3), Some(0)), Some(2));
+    g.register(0, Encoding::new(3, 0, 4, 6, 0), Some(255));
+    g.register(0, reg(12, 6), Some(1));
+    g.line(65, true);
+    assert!(g.fiq(0) && !g.irq(0));
+    assert_eq!(g.register(0, reg(12, 0), None), Some(1023));
+    assert_eq!(g.register(0, reg(8, 0), None), Some(65));
+    g.register(0, reg(12, 1), Some(65));
+    assert!(!g.fiq(0));
+    g.register(0, reg(8, 1), Some(65));
+    assert!(g.fiq(0));
 }

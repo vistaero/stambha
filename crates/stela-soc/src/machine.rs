@@ -1413,8 +1413,8 @@ impl Devices for AppleDevices {
     fn pins(&mut self, cpu: usize) -> Option<Lines> {
         #[cfg(feature = "vma2-pcie")]
         if let Some(board) = &self.vma2 {
-            let irq = self.bus.device::<vma2::Gic>(board.gic)?.irq(cpu);
-            return Some(Lines { irq, fiq: false });
+            let gic = self.bus.device::<vma2::Gic>(board.gic)?;
+            return Some(Lines { irq: gic.irq(cpu), fiq: gic.fiq(cpu) });
         }
         if self.sleep.asleep {
             return Some(Lines::default());
