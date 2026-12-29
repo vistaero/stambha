@@ -397,6 +397,12 @@ fn guest_ram(handoff: &Handoff, options: &mut Options) -> Result<Vec<RamRange>> 
         "GUEST DRAM backed={assigned:#x} reported={:#x} kept={:#x}\n",
         dram.reported, dram.kept
     ));
+    let reserved = handoff.heap.bytes + handoff.code.bytes + handoff.pool.bytes;
+    output::arguments(format_args!(
+        "GUEST RESERVES heap={} code={} tables={} other={} bytes\n",
+        handoff.heap.bytes, handoff.code.bytes, handoff.pool.bytes,
+        dram.kept.saturating_sub(reserved)
+    ));
     Ok(ranges)
 }
 
