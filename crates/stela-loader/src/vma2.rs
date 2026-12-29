@@ -107,6 +107,17 @@ pub fn prepare(tree: &[u8], kernel: &[u8], trust: &[u8], ram: u64, cpus: u32) ->
         }
     }
     remove_recipes(&mut dt.root);
+    // Raw VMA2 has no persistent NOR handoff. Supply a fresh CHRP
+    // snapshot for IONVRAM without touching the installed VM's banks.
+    use stela_soc_data::nor::nvram;
+    dt.set_property("/chosen", "nvram-proxy-data", nvram::empty_bank())?;
+    for (name, value) in [
+        ("nvram-bank-size", nvram::BANK_SIZE as u32),
+        ("nvram-bank-count", nvram::BANK_COUNT),
+        ("nvram-current-bank", nvram::CURRENT_BANK),
+    ] {
+        dt.set_property("/chosen", name, value.to_le_bytes().to_vec())?;
+    }
     let cache = trust_cache::compose(&[trust])?;
     let virt = kc.vm_base & !(BLOCK - 1);
     let kernel_pa = BASE + (kc.vm_base - virt);
@@ -121,7 +132,18 @@ pub fn prepare(tree: &[u8], kernel: &[u8], trust: &[u8], ram: u64, cpus: u32) ->
     require!(load >= BASE, "VMA2 metadata does not fit before kernel");
     let adt = end(kernel_pa, kc.image_bytes(), limit)?;
     let x0 = end(adt, len as u64, limit)?;
-    let top = end(x0, boot_args::BYTES as u64, limit)?;
+    // The progress renderer also runs with serial output. Back its boot
+    // surface with real, zeroed pages outside the protected collection.
+    let surface = end(x0, boot_args::BYTES as u64, limit)?;
+    let video = boot_args::Video {
+        base: surface,
+        display: 1,
+        row_bytes: 4096,
+        width: 1024,
+        height: 768,
+        depth: 32,
+    };
+    let top = end(surface, video.row_bytes * video.height, limit)?;
     require!(
         top - BASE <= MAX_IMAGE && kc.vm_base.checked_add(ram).is_some(),
         "VMA2 image too large"
@@ -151,6 +173,7 @@ pub fn prepare(tree: &[u8], kernel: &[u8], trust: &[u8], ram: u64, cpus: u32) ->
         mem_size: ram,
         mem_size_actual: ram,
         top_of_kernel_data: top,
+        video,
         device_tree: virt + (adt - BASE),
         device_tree_length: len as u32,
         ..Default::default()

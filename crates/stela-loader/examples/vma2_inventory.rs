@@ -144,6 +144,12 @@ fn inspect(ipsw: &mut Ipsw, id: &Value) -> Result<()> {
         assert_eq!(args.virt_base + (boot.kernel_pa - args.phys_base), kc_start);
         let staged = DeviceTree::parse(&boot.image[adt..adt + args.device_tree_length as usize])?;
         assert_eq!(staged.node("/cpus").unwrap().children.len(), 8);
+        let bank = staged.property("/chosen", "nvram-proxy-data").unwrap();
+        assert_eq!(bank.value, stela_soc_data::nor::nvram::empty_bank());
+        assert_eq!(
+            staged.property("/chosen", "nvram-bank-size").unwrap().as_u32(),
+            Some(bank.value.len() as u32)
+        );
         assert_eq!(args.phys_base, vma2::BASE);
         for (name, expected) in [("dram-base", args.phys_base), ("dram-size", args.mem_size)] {
             assert_eq!(
@@ -195,6 +201,10 @@ fn inspect(ipsw: &mut Ipsw, id: &Value) -> Result<()> {
             );
         }
         assert_eq!(args.mem_size, 8 << 30);
+        assert!(args.video.base >= boot.x0 + boot_args::BYTES as u64);
+        assert_eq!(args.video.width * 4, args.video.row_bytes);
+        assert_eq!(args.video.base + args.video.height * args.video.row_bytes, args.top_of_kernel_data);
+        assert!(boot.image[(args.video.base - boot.load) as usize..].iter().all(|&b| b == 0));
         assert_eq!(
             args.top_of_kernel_data,
             boot.load + boot.image.len() as u64
