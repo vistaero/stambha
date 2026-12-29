@@ -839,6 +839,36 @@ bloques. Hay que determinar el contrato de protección de memoria y
 verificar su aplicación antes de aceptar ese dispositivo como operativo.
 No se observó montaje del disco raíz ni ejecución de ADI en esta prueba.
 
+### AVP CTRR y arranque de Golden Gate hasta AppleVirtualPlatform
+
+La v28 instala el dispositivo en `0x30260000`. El modelo experimental
+implementa la identificación, la versión y los controles usados por 26B131.
+Solo el banco del kernel tiene una región asignada. El firmware la obtiene
+de la caché de confianza y la colección, hasta el final de `__TEXT_EXEC`.
+Rechaza segmentos modificables dentro del intervalo. Al bloquear el banco
+en el desplazamiento `0xb0`, el motor aplica MemoryLocks y la ruta DMA
+VirtIO rechaza escrituras solapadas. La prueba de placa verifica que
+escribir cero tras el bloqueo no lo revierte.
+
+La v29 agotó 600 millones de bloques en el cálculo de la posición del
+indicador de progreso con altura cero. La v30 reservó una superficie de
+1024 × 768 × 32 bits en RAM tras BootArgs y llegó a IONVRAM, que detectó
+un banco de cero bytes. La v31 entrega un banco CHRP vacío de 64 KiB.
+Es una instantánea de arranque sin persistencia y sin variables del huésped
+J473. La superficie de arranque aún no se presenta en el visor.
+
+En la v31, con un procesador, 8 GiB y disco temporal, XNU anunció
+`CTRR (MMU) Begin: 0x80f94000 End: 0x84867fff, setting lockdown`.
+Al detenerse, el motor confirmó `VMA2 avp-ctrr CPU lock=Some((80f94000, 84867fff))`.
+La primera lectura sin dispositivo fue en `0x30010000` desde
+`0xfffffe0008aa9774` en AppleVirtualPlatform. Según el
+[mapa de QEMU](https://github.com/qemu/qemu/blob/master/hw/vmapple/vmapple.c)
+y su [interfaz de disco](https://github.com/qemu/qemu/blob/master/hw/vmapple/bdif.c),
+corresponde a BDIF, base `0x30000000`, dispositivo AUX `+0x10000`,
+registro de estado `+0`. La prueba carecía de un disco auxiliar BDIF.
+El kernel entró en pánico antes de llegar al App Store. No hay un resultado
+de ADI para esta configuración.
+
 ## Comprobaciones pendientes
 
 1. Probar la desencapsulación y el ciclo de vida de un elemento temporal del llavero desde macOS.
