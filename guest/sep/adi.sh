@@ -14,5 +14,5 @@ fi
 cd -- "$(dirname -- "$0")"
 # Keep only the aggregate. Never report a failed log query as zero events.
 report=$(/usr/bin/log show --start "$1" --end "$2" --info --style compact \
-    --predicate 'process=="akd" or process=="adid"' | /usr/bin/awk -v lo="$1" -v hi="$2" -f adi.awk)
+    --predicate 'process=="akd" or process=="adid"' | /usr/bin/awk -v compare=1 -v lo="$1" -v hi="$2" -f adi.awk)
 printf '%s\n' "$report"

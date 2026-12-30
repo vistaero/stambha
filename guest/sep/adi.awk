@@ -58,7 +58,16 @@ $3=="E" && $4 ~ /^akd\[/ && $5=="[com.apple.AppleVirtualPlatform:Identity]" {
             else if (identity==2) two++
             else more++
         }
-    } else if (/ADIProvisioningEnd succeeded/) success++
+    } else if (/ADIProvisioningEnd succeeded/) {
+        success++
+        if (phase==2) {
+            completeOK++
+            if (!identity) okZero++
+            else if (identity==1) okOne++
+            else if (identity==2) okTwo++
+            else okMore++
+        }
+    }
     else other++
     phase=0
 }
@@ -69,4 +78,5 @@ END {
     print "starts",starts+0,"end43004",failures+0,"endOK",success+0,"triples",triples+0,"gaps",gaps+0,"other",other+0
     print "identityErrorsPerTriple", "zero",zero+0,"one",one+0,"two",two+0,"more",more+0,"outsideStartEnd",outside+0
     print "fourIdentityErrorsAfterRoutingPair", "http200",fourOK+0,"http503",fourBusy+0
+    if (compare) print "identityErrorsPerSuccess","complete",completeOK+0,"zero",okZero+0,"one",okOne+0,"two",okTwo+0,"more",okMore+0,"unpaired",success-completeOK
 }

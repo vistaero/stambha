@@ -89,4 +89,10 @@ identityErrorsPerTriple zero 1 one 0 two 0 more 0 outsideStartEnd 8
 fourIdentityErrorsAfterRoutingPair http200 1 http503 1' \
     "$route" "$route" "$avp" "$avp" "$avp" "$avp" "$http 503" \
     "$route" "$route" "$avp" "$avp" "$avp" "$avp" "$http 200" "$start" "$end"
+ok="akd ADIProvisioningEnd succeeded"
+summary=$(printf '%s\n' "$ok" "$http 200" "$start" "$avp" "$avp" "$ok" \
+    "$http 200" "$start" "$ok" "$http 200" "$start" "$avp" "$end" \
+    "$http 503" "$ok" | awk -v compare=1 -f adi.awk)
+[[ $summary == *"identityErrorsPerSuccess complete 2 zero 1 one 0 two 1 more 0 unpaired 2" ]]
+[[ $summary == *"identityErrorsPerTriple zero 0 one 1 two 0 more 0 outsideStartEnd 0"* ]]
 echo "ADI log tests passed"

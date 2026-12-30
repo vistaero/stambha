@@ -1657,6 +1657,34 @@ ni RestoreTrustCache (target/v99.log). Esto distingue los componentes que
 figuran en el ticket. No es una validación de firma ni identifica la
 comprobación interna exacta que devolvió RamrodErrorDomain/3.
 
+### Retorno a J473DEV y separación de clientes
+
+La configuración de macos-tahoe-arm64 volvió a apuntar a
+stambha-j473-pcie-v13.img después del último arranque VMAPPLE del
+registro compartido. Su SHA-256 coincide con el de la imagen J473 v13
+preparada localmente. La autoprueba VMA2 de ese firmware precede al
+arranque J473DEV con núcleo T8112 (serial.log, líneas 310070 a 310410).
+
+La restauración de desarrollo registró AMFDRDataRecoverCurrentDevice
+con error 10 tanto para sealData=false como para sealData=true (líneas
+4756 y 6448). La línea 16653 confirma FDR sin aprovisionar al terminar
+la instalación. No se ha establecido una dependencia causal entre FDR
+y ADIProvisioningEnd. Esta observación es anterior a los intentos de sesión.
+
+* App Store. En la ventana del intento del día 27 hubo siete secuencias
+  completas con -43004. También las hubo sin interacción del usuario.
+  adi.sh informa de identityErrorsPerSuccess para comparar los errores
+  de identidad con finales correctos precedidos por HTTP 200 y Start.
+  Los finales sueltos no entran en la comparación.
+* iCloud. Registrar el momento de la acción en Ajustes y el resultado
+  específico de ese servicio en su propia ventana.
+* Xcode. Registrar por separado la acción en Cuentas, el resultado de
+  autenticación y cualquier error posterior de acceso al equipo.
+
+Las ventanas de akd y adid son compartidas. Un conteo temporal no asigna
+un error a un cliente y una ventana sin finales correctos no aporta un
+control positivo.
+
 ## Comprobaciones pendientes
 
 1. Probar la desencapsulación y el ciclo de vida de un elemento temporal del llavero desde macOS.
