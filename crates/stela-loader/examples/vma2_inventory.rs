@@ -1,6 +1,6 @@
 //! Read-only comparison of J473 and VirtualMac boot inputs in one local IPSW.
 //! Checks member consistency with the enclosed manifest, not Apple signatures.
-//! Optional output: <IPSW> [new-image [offline-hosted-system.raw]].
+//! Optional output: <IPSW> [new-image [offline-hosted-system.raw | --restore-probe]].
 //! The installed disk is opened read-only. No guest code runs.
 use plist::Value;
 use sha2::{Digest, Sha384};
@@ -101,11 +101,46 @@ impl Ipsw {
         let item = field(manifest, key)?;
         let path = string(field(item, "Info")?, "Path")?;
         let digest = field(item, "Digest")?.as_data().ok_or("missing digest")?;
-        let bytes = self.read(path, 128 << 20)?;
-        if Sha384::digest(&bytes)[..] != *digest {
+        let limit = if key == "RestoreRamDisk" { 512 } else { 128 } << 20;
+        let bytes = self.read(path, limit)?;
+        // The IPSW reuses the normal files for these roles. The restore
+        // manifest hashes their restore tags. Verify both digests without
+        // mutating the member handed to the decoder.
+        let restore = match key {
+            "RestoreDeviceTree" => Some(("DeviceTree", b"rdtr")),
+            "RestoreKernelCache" => Some(("KernelCache", b"rkrn")),
+            _ => None,
+        };
+        let hash = if let Some((normal, tag)) = restore {
+            let original = field(manifest, normal)?;
+            if string(field(original, "Info")?, "Path")? != path
+                || field(original, "Digest")?.as_data() != Some(&Sha384::digest(&bytes)[..])
+            {
+                return Err(format!("invalid shared member for {key}").into());
+            }
+            let prefix = b"\x16\x04IM4P\x16\x04";
+            let start = bytes
+                .get(..20)
+                .ok_or("short IM4P")?
+                .windows(prefix.len())
+                .position(|w| w == prefix)
+                .ok_or("invalid IM4P tag")?
+                + prefix.len();
+            if bytes.get(start..start + 4) != Some(kind.as_bytes()) {
+                return Err("invalid source type".into());
+            }
+            Sha384::new()
+                .chain_update(&bytes[..start])
+                .chain_update(tag)
+                .chain_update(&bytes[start + 4..])
+                .finalize()
+        } else {
+            Sha384::digest(&bytes)
+        };
+        if hash[..] != *digest {
             return Err(format!("manifest digest mismatch for {key}").into());
         }
-        let (payload, receipt) = im4p::decode_owned(bytes, 256 << 20)?;
+        let (payload, receipt) = im4p::decode_owned(bytes, limit.max(256 << 20))?;
         if receipt.payload_type != kind {
             return Err(format!("unexpected payload type for {key}").into());
         }
@@ -336,6 +371,52 @@ fn main() -> Result<()> {
     };
     let j473 = select("j473ap")?;
     let vma2 = select("vma2macosap")?;
+    if std::env::args_os()
+        .nth(3)
+        .is_some_and(|arg| arg == "--restore-probe")
+    {
+        use std::io::Write;
+        use stela_loader::vma2;
+        let manifest = field(vma2, "Manifest")?;
+        let tree = ipsw.component(manifest, "RestoreDeviceTree", "dtre")?;
+        let kernel = ipsw.component(manifest, "RestoreKernelCache", "krnl")?;
+        let trust = ipsw.component(manifest, "RestoreTrustCache", "rtsc")?;
+        let disk = ipsw.component(manifest, "RestoreRamDisk", "rdsk")?;
+        let raw = vma2::prepare_restore(&tree, &kernel, &trust, &disk, 8 << 30, 1)?;
+        let off = usize::try_from(raw.x0 - raw.load)?;
+        let args =
+            stela_loader::boot_args::decode(&raw.image[off..off + stela_loader::boot_args::BYTES])?;
+        let adt = usize::try_from(args.device_tree - args.virt_base + args.phys_base - raw.load)?;
+        let staged = DeviceTree::parse(&raw.image[adt..adt + args.device_tree_length as usize])?;
+        let map = &staged
+            .property("/chosen/memory-map", "RAMDisk")
+            .ok_or("missing restore disk")?
+            .value;
+        let pa = u64::from_le_bytes(map[..8].try_into()?);
+        let len = u64::from_le_bytes(map[8..].try_into()?);
+        if pa < args.video.base + args.video.height * args.video.row_bytes
+            || len != disk.len() as u64
+            || pa + len > args.top_of_kernel_data
+            || raw
+                .image
+                .get((pa - raw.load) as usize..(pa + len - raw.load) as usize)
+                != Some(disk.as_slice())
+        {
+            return Err("invalid staged restore disk".into());
+        }
+        let path = std::env::args_os().nth(2).ok_or("missing output")?;
+        let mut file = File::options().create_new(true).write(true).open(path)?;
+        file.write_all(&raw.image)?;
+        file.sync_all()?;
+        println!(
+            "VMA2 raw --dram-base {:#x} --load {:#x} --entry {:#x} --x0 {:#x}",
+            vma2::BASE,
+            raw.load,
+            raw.pc,
+            raw.x0
+        );
+        return Ok(());
+    }
     for role in [
         "OS",
         "SystemVolume",

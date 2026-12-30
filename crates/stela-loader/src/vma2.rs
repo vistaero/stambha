@@ -40,7 +40,46 @@ fn region(start: u64, size: u64) -> Vec<u8> {
 }
 
 pub fn prepare(tree: &[u8], kernel: &[u8], trust: &[u8], ram: u64, cpus: u32) -> Result<Prepared> {
-    stage(DeviceTree::parse(tree)?, kernel, trust, ram, cpus, false)
+    stage(
+        DeviceTree::parse(tree)?,
+        kernel,
+        trust,
+        ram,
+        cpus,
+        Boot::Normal,
+    )
+}
+
+enum Boot<'a> {
+    Normal,
+    Installed,
+    Restore(&'a [u8]),
+}
+
+/// Stage the matching restore cache and APFS memory disk for a local
+/// recovery boot. The caller must isolate all writable storage.
+pub fn prepare_restore(
+    tree: &[u8],
+    kernel: &[u8],
+    trust: &[u8],
+    disk: &[u8],
+    ram: u64,
+    cpus: u32,
+) -> Result<Prepared> {
+    require!(
+        disk.len() <= 512 << 20
+            && disk.len().is_multiple_of(4096)
+            && disk.get(32..36) == Some(b"NXSB"),
+        "invalid VMA2 APFS restore disk"
+    );
+    stage(
+        DeviceTree::parse(tree)?,
+        kernel,
+        trust,
+        ram,
+        cpus,
+        Boot::Restore(disk),
+    )
 }
 
 /// Stage an installed System from the inner guest disk. The IPSW supplies
@@ -59,7 +98,7 @@ pub fn prepare_installed<R: stela_formats::payload::ReadAt>(
         trust,
         ram,
         cpus,
-        true,
+        Boot::Installed,
     )
 }
 
@@ -162,7 +201,7 @@ fn stage(
     trust: &[u8],
     ram: u64,
     cpus: u32,
-    installed: bool,
+    boot: Boot<'_>,
 ) -> Result<Prepared> {
     require!(
         ram.is_multiple_of(PAGE) && (1..=32).contains(&cpus),
@@ -230,7 +269,7 @@ fn stage(
         }
     }
     remove_recipes(&mut dt.root);
-    let command_line = boot_command(&dt, installed)?;
+    let mut command_line = boot_command(&dt, matches!(boot, Boot::Installed))?;
     // Raw VMA2 has no persistent NOR handoff. Supply a fresh CHRP
     // snapshot for IONVRAM without touching the installed VM's banks.
     use stela_soc_data::nor::nvram;
@@ -267,9 +306,10 @@ fn stage(
         height: 768,
         depth: 32,
     };
-    let top = end(surface, video.row_bytes * video.height, limit)?;
+    let surface_end = end(surface, video.row_bytes * video.height, limit)?;
+    let mut top = surface_end;
     require!(
-        top - BASE <= MAX_IMAGE && kc.vm_base.checked_add(ram).is_some(),
+        surface_end - BASE <= MAX_IMAGE && kc.vm_base.checked_add(ram).is_some(),
         "VMA2 image too large"
     );
     let map = dt
@@ -285,6 +325,12 @@ fn stage(
     .enumerate()
     {
         map.replace_property(&format!("MemoryMapReserved-{i}"), key, region(start, size))?;
+    }
+    if let Boot::Restore(disk) = boot {
+        let size = disk.len() as u64;
+        top = end(surface_end, size, limit)?;
+        map.replace_property("MemoryMapReserved-4", "RAMDisk", region(surface_end, size))?;
+        command_line.push_str(" rd=md0 -restore");
     }
     let tree = dt.serialize();
     require!(tree.len() == len, "VMA2 memory map changed size");
@@ -308,6 +354,10 @@ fn stage(
     image.resize((top - load) as usize, 0);
     image.copy_within(..mapped, prefix);
     image[..prefix].fill(0);
+    if let Boot::Restore(disk) = boot {
+        let start = (surface_end - load) as usize;
+        image[start..start + disk.len()].copy_from_slice(disk);
+    }
     for (pa, data) in [
         (tc, cache.as_slice()),
         (adt, tree.as_slice()),

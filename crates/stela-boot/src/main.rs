@@ -90,6 +90,16 @@ fn initial_heap_bytes() -> Result<usize, EarlyText> {
                 .and_then(|bytes| total.checked_add(bytes))
         })
         .ok_or_else(|| EarlyText::from("firmware memory map overflows the boot heap budget"))?;
+    // A restore source includes the APFS memory disk (up to 512 MiB)
+    // alongside the staged collection (up to 128 MiB). Keep this opt-in
+    // and retain the one-sixteenth limit on conventional firmware RAM.
+    #[cfg(feature = "vma2-restore")]
+    if free >= (704 << 20) * 16 {
+        return Ok(704 << 20);
+    } else {
+        return Err(EarlyText::from("insufficient free RAM for the VMA2 restore heap"));
+    }
+    #[cfg(not(feature = "vma2-restore"))]
     stela_boot_core::memory_budget::bootstrap_heap(free)
         .map(|bytes| bytes as usize)
         .map_err(|error| {

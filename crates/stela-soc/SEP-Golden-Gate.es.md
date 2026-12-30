@@ -1214,6 +1214,46 @@ En un tercer arranque sobre la misma capa se recuperó el estado, pero
 el mismo fallo se produjo durante `data-protection`. En ninguno de los
 tres se reprodujo el rechazo de cola ni se llegó a `commit-boot-mode`.
 
+### Arranque independiente del entorno de recuperación VMA2
+
+Para comprobar la inicialización de una instalación VMA2 desde su propio
+entorno de recuperación, el ejemplo admite una salida adicional.
+
+```powershell
+cargo run --offline --locked --target-dir target/auth-host -p stela-loader --example vma2_inventory -- $ipsw target/vma2-recovery.bin --restore-probe
+```
+
+Solo acepta una ruta de salida nueva. Usa el árbol, la colección de kernel,
+la caché de confianza y el RAMDisk de la misma identidad VMA2 del IPSW.
+Comprueba también los hashes de los miembros compartidos bajo sus dos
+etiquetas. Estas comprobaciones son de coherencia del archivo local.
+El cargador valida el mapa y el contenido del RAMDisk antes de escribir.
+La salida instalada normal de 26B131 siguió siendo idéntica byte a byte.
+
+Para esta prueba compilar el firmware con `vma2-restore` en lugar de
+`vma2-boot`. El ensayo 62 excedió el límite inicial de 384 MiB al leer
+la imagen de 458276864 bytes. La variante usa 704 MiB de memoria inicial
+y conserva el límite de 1/16 de la memoria libre del firmware. El ensayo
+63 usó 15100 MiB de QEMU, 2 GiB de RAM baja y 8 GiB visibles para XNU.
+Usar las direcciones emitidas por el ejemplo, una capa desechable con
+`--init-ean` y la red desconectada. Nunca apuntar al disco base para
+escritura. No enviar órdenes de instalación o borrado en esta prueba.
+
+Golden Gate arrancó desde `md0`, completó el arranque temprano de launchd
+y ejecutó `com.apple.restored_external` (PID 5). El arranque de recuperación
+no incluye la misma selección de modo que el sistema instalado. La tarea
+`commit-boot-mode` en este registro no demuestra que arranque el escritorio.
+El ensayo 63 registró `RingOverlap`, 435 solicitudes completadas en el
+disco raíz y cero en AUX. La ejecución terminó por presupuesto de bloques.
+
+El ensayo 64 llegó a `restored_external` con EAN registrado y completó
+8 lecturas y 6 escrituras AUX sin errores. A continuación se usó la imagen
+normal de arranque con la misma capa sin reinicializar AUX. Durante el
+arranque normal se completaron 17 lecturas y 13 escrituras AUX. Volvió a
+aparecer `no D-key present` y el kernel se detuvo en `select-boot-mode`.
+Arrancar en recuperación por sí solo no aprovisionó el sistema instalado.
+No se ejecutó una restauración ni se probaron servicios de cuenta.
+
 ## Comprobaciones pendientes
 
 1. Probar la desencapsulación y el ciclo de vida de un elemento temporal del llavero desde macOS.
