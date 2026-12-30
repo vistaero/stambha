@@ -1490,6 +1490,30 @@ carecían de filas en boot-object-manifests y asmb. AppleVPKeyStore
 guardó 581 bytes con d:0 y m:0 durante el arranque normal, que acabó
 en operations_xart.c:2569. La mejora del transporte no resolvió ese fallo.
 
+### Golden Gate 26B131, ensayos VMA2 88 a 91
+
+En la compilación `vma2-restore` la consulta USB se inicia al detectar
+`waiting for host to trigger start of restore` en la consola inglesa.
+El ensayo 88 obtuvo el descriptor de 18 bytes y el 89 activó la interfaz
+de AppleUSBDeviceMux. En el 90, restored_external aceptó el socket local
+62078 y abortó por ausencia de SerialNumber.
+
+Al regenerar las dos imágenes con vma2_inventory, el árbol reserva 32
+bytes si falta serial-number tras retirar las recetas. El firmware rellena
+el hueco con una etiqueta STELA derivada del GUID de la partición virtual.
+Las copias que conservan el GUID también conservan la etiqueta. No es
+un certificado ni una identidad de hardware de Apple.
+
+El ensayo 91 usó target/vma2-boot91.bin y target/vma2-boot91normal.bin
+con los parámetros de target/v91.log y target/v91normal.log. Recuperación
+recibió una trama QueryType completa sin la excepción. Terminó por límite
+de ejecución con 435/435 operaciones de disco y 16/16 AUX. El arranque
+normal en la misma capa completó 2253/2253 y 30/30. AppleVPKeyStore
+informó de la ausencia de D y el kernel se detuvo en operations_xart.c:2569.
+La consulta termina antes de StartRestore y create_protected_filesystems.
+La variante Customer Erase Install requiere un destino desechable separado
+de la instalación del usuario, con su propio AUX.
+
 ## Comprobaciones pendientes
 
 1. Probar la desencapsulación y el ciclo de vida de un elemento temporal del llavero desde macOS.

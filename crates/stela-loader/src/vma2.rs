@@ -14,6 +14,22 @@ pub const BLOCK: u64 = 32 << 20;
 const PAGE: u64 = 16384;
 const MAX_IMAGE: u64 = 128 << 20;
 
+/// Local VM label, never a hardware credential. The outer disk partition
+/// persists across disposable AUX partitions and independent restore boots.
+pub fn disk_serial(partition: [u8; 16]) -> [u8; 32] {
+    use sha2::{Digest, Sha256};
+    let digest = Sha256::new().chain_update(b"stambha/vma2/serial/v1\0")
+        .chain_update(partition).finalize();
+    let mut serial = [0; 32];
+    serial[..6].copy_from_slice(b"STELA-");
+    for (dst, byte) in serial[6..30].chunks_exact_mut(2).zip(digest) {
+        let hex = b"0123456789ABCDEF";
+        dst[0] = hex[(byte >> 4) as usize];
+        dst[1] = hex[(byte & 15) as usize];
+    }
+    serial
+}
+
 /// Golden Gate VMA2 util region 2 starts at 10 MiB. Only read the
 /// two CHRP banks advertised by the staged tree, not the whole region.
 pub const AUX_NVRAM_OFFSET: u64 = 10 << 20;
@@ -290,6 +306,10 @@ fn stage(
         }
     }
     remove_recipes(&mut dt.root);
+    // Reserve a local serial slot without replacing an existing property.
+    if dt.property("/", "serial-number").is_none() {
+        dt.set_property("/", "serial-number", alloc::vec![0; 32])?;
+    }
     let mut command_line = boot_command(&dt, matches!(boot, Boot::Installed))?;
     // Reserve fixed-size CHRP slots. The firmware refreshes the proxy
     // from this VM's AUX before entry if a valid bank is present.
@@ -399,6 +419,16 @@ fn stage(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn virtual_serial_is_local_stable_and_terminated() {
+        let serial = disk_serial([1; 16]);
+        assert_eq!(serial, disk_serial([1; 16]));
+        assert_ne!(serial, disk_serial([2; 16]));
+        assert!(serial.starts_with(b"STELA-"));
+        assert!(serial[6..30].iter().all(u8::is_ascii_hexdigit));
+        assert_eq!(&serial[30..], &[0, 0]);
+    }
 
     #[test]
     fn aux_nvram_rejects_corruption_and_falls_back_to_intact_bank() {

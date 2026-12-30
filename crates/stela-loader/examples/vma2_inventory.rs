@@ -502,6 +502,16 @@ fn main() -> Result<()> {
         use stela_loader::vma2;
         let manifest = field(vma2, "Manifest")?;
         let tree = ipsw.component(manifest, "RestoreDeviceTree", "dtre")?;
+        let template = DeviceTree::parse(&tree)?;
+        for path in ["/", "/chosen", "/chosen/manifest-properties", "/arm-io"] {
+            if let Some(node) = template.node(path) {
+                for prop in &node.properties {
+                    if prop.name().contains("serial") {
+                        println!("VMA2 {path} {} recipe={} bytes={}", prop.name(), prop.placeholder, prop.value.len());
+                    }
+                }
+            }
+        }
         let kernel = ipsw.component(manifest, "RestoreKernelCache", "krnl")?;
         let trust = ipsw.component(manifest, "RestoreTrustCache", "rtsc")?;
         let disk = ipsw.component(manifest, "RestoreRamDisk", "rdsk")?;

@@ -104,7 +104,15 @@ pub(super) fn load(
             output::fatal("guest image does not fit guest DRAM at its load address");
         }
         #[cfg(feature = "vma2-boot")]
-        if let Some((regions, _, slots)) = entropy_regions {
+        if let Some((regions, _, slots, serial_slot)) = entropy_regions {
+            if let Some(pa) = serial_slot {
+                let target = options.storage.as_ref().unwrap_or_else(|| output::fatal("VMA2 serial requires a virtual disk"));
+                let serial = stela_loader::vma2::disk_serial(target.partition.0);
+                if !host.write_ram(pa, &serial) {
+                    output::fatal("VMA2 serial slot outside RAM");
+                }
+                output::arguments(format_args!("VMA2 local disk serial published\n"));
+            }
             if let Some(disk) = aux {
                 load_aux_nvram(host, disk, slots).unwrap_or_else(|e| output::fatal(e));
                 if options.vma2_init_ean {
@@ -133,7 +141,7 @@ pub(super) fn load(
             entry: options.entry,
             x0: options.x0,
             #[cfg(feature = "vma2-boot")]
-            read_only_region: entropy_regions.map(|(_, region, _)| region),
+            read_only_region: entropy_regions.map(|(_, region, _, _)| region),
             #[cfg(not(feature = "vma2-boot"))]
             read_only_region: None,
             core_locks: stela_engine::machine::ctrr::CoreLocks::default(),
@@ -176,7 +184,7 @@ fn load_aux_nvram(
 }
 
 #[cfg(feature = "vma2-boot")]
-fn validate_virtual_mac(options: &Options, source: &[u8]) -> Result<([(u64, usize); 2], (u64, u64), (u64, u64))> {
+fn validate_virtual_mac(options: &Options, source: &[u8]) -> Result<([(u64, usize); 2], (u64, u64), (u64, u64), Option<u64>)> {
     use stela_loader::{apple_device_tree::DeviceTree, boot_args};
     use stela_soc::virtio_pci::bridge::vma2::Platform;
     let slice = |address: u64, size: usize| {
@@ -274,5 +282,14 @@ fn validate_virtual_mac(options: &Options, source: &[u8]) -> Result<([(u64, usiz
     };
     let proxy = slot("nvram-proxy-data", stela_soc_data::nor::nvram::BANK_SIZE)?;
     let current = slot("nvram-current-bank", 4)?;
-    Ok((regions, (tc, kc + end - tc), (proxy, current)))
+    let serial = if dt.property("/", "serial-number").is_some_and(|p| p.value == [0; 32]) {
+        let prop = dt.locate("/", "serial-number").map_err(|_| refuse!("invalid VMA2 serial slot"))?;
+        if prop.value_bytes != 32 || prop.value_offset + 32 > tree.len() {
+            return Err(refuse!("invalid VMA2 serial extent"));
+        }
+        Some(tree_pa + prop.value_offset as u64)
+    } else {
+        None
+    };
+    Ok((regions, (tc, kc + end - tc), (proxy, current), serial))
 }
