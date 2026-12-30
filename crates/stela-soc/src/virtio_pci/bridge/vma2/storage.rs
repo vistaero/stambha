@@ -66,7 +66,13 @@ impl Disk {
             Role::Root => geometry(&mut *device, sectors, size)?,
             Role::Aux => (sectors, size),
         };
-        let mut function = Function::new(2)?;
+        // Golden Gate can place the AUX used ring only 16 bytes after
+        // the available ring. Advertise a size that fits that spacing
+        // before negotiation. Never truncate a live ring or alias DMA.
+        let mut function = match role {
+            Role::Root => Function::new(2)?,
+            Role::Aux => Function::with_queue_limit(2, 4)?,
+        };
         function.config[..4].copy_from_slice(&0x1a00106bu32.to_le_bytes());
         function.config[10..12].copy_from_slice(&[0x80, 1]);
         function.config[0x65] = 0x74;

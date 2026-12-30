@@ -1269,6 +1269,38 @@ la misma capa recibió la generación 4. Persistió el aviso de AvpRtc
 y el fallo de AppleVPKeyStore por ausencia de la clave D. La entrega
 de NVRAM por sí sola no resolvió el arranque.
 
+### Solapamiento de los anillos en AUX
+
+En el ensayo 68 la cola de AUX se configuró con 64 entradas. El anillo
+disponible comenzaba a 1024 bytes de los descriptores y el usado a 1040.
+Solo había 16 bytes entre ambos, frente a los 132 necesarios para el
+disponible. El motor rechazó correctamente la transferencia antes de
+acceder al disco. El disco raíz completó sus 435 solicitudes.
+
+Desde el ensayo 69, AUX anuncia cuatro entradas antes de negociar la cola.
+El anillo disponible ocupa 12 bytes. El límite se conserva tras reiniciar
+el dispositivo y el disco raíz sigue ofreciendo 64 entradas. La prueba
+`vma2_aux_shares_sectors_and_has_independent_irq` usa las distancias
+medidas y comprueba la lectura y la escritura en ambas direcciones.
+El arranque de recuperación completó 14 operaciones AUX, registró EAN y
+lanzó `restored_external`. Al arrancar el sistema instalado sobre esa
+misma capa se completaron 30 operaciones de AUX sin errores y persistió
+el fallo de la clave D. Esta medida no explica por qué el controlador
+eligió esa disposición en algunos arranques.
+
+El ensayo 70 arrancó directamente la instalación con EAN recién
+inicializado. AUX completó 20 lecturas y 18 escrituras sin errores y
+se llegó a `select-boot-mode`, donde volvió a faltar la clave D. Ninguna
+de estas tres ejecuciones reprodujo el rechazo de la cola.
+
+El siguiente contraste es el transporte del entorno de recuperación.
+En la colección 26B131, la personalidad AppleVirtIOUSBPCITransport
+indica 106b:1a01 y 106b:1a04. AppleVirtIOUSBConfiguration requiere
+106b:1a01 y proporciona el servicio de AppleVirtIOUSBDeviceController.
+El puente VMA2 actual no presenta esa función. Que `restored_external`
+esté en ejecución no demuestra que pueda intercambiar datos con el host
+ni que se haya realizado la instalación inicial de VMA2.
+
 ## Comprobaciones pendientes
 
 1. Probar la desencapsulación y el ciclo de vida de un elemento temporal del llavero desde macOS.

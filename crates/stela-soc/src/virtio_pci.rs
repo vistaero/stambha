@@ -63,6 +63,7 @@ pub trait Backend {
 }
 
 pub struct Function {
+    queue_limit: u16,
     config: [u8; 256],
     common: [u8; 56],
     features: [u32; 2],
@@ -183,6 +184,13 @@ impl Function {
 
     /// Standard modern virtio PCI IDs, not vendor-specific aliases.
     pub fn new(device_type: u8) -> Result<Self> {
+        Self::with_queue_limit(device_type, MAX)
+    }
+
+    fn with_queue_limit(device_type: u8, queue_limit: u16) -> Result<Self> {
+        if !queue_limit.is_power_of_two() || queue_limit > MAX {
+            return Err(Error::Queue);
+        }
         if !(1..=63).contains(&device_type) {
             return Err(Error::Access);
         }
@@ -204,6 +212,7 @@ impl Function {
             config[p + 12..p + 16].copy_from_slice(&size.to_le_bytes());
         }
         let mut f = Self {
+            queue_limit,
             config,
             common: [0; 56],
             features: [0; 2],
@@ -218,7 +227,7 @@ impl Function {
         self.common.fill(0);
         self.common[16..18].fill(0xff); // no MSI-X
         self.common[18] = 1;
-        self.common[24..26].copy_from_slice(&MAX.to_le_bytes());
+        self.common[24..26].copy_from_slice(&self.queue_limit.to_le_bytes());
         self.common[26..28].fill(0xff);
         self.features = [0; 2];
         self.consumed = 0;
@@ -324,7 +333,7 @@ impl Function {
             _ if status != 11 || word(&self.common, 22) != 0 || word(&self.common, 28) != 0 => {
                 return Err(Error::State);
             }
-            (24, 2) if value.is_power_of_two() && value <= u32::from(MAX) => {
+            (24, 2) if value.is_power_of_two() && value <= u32::from(self.queue_limit) => {
                 self.common[24..26].copy_from_slice(&(value as u16).to_le_bytes())
             }
             (32..=52, 4) => self.common[offset..offset + 4].copy_from_slice(&value.to_le_bytes()),

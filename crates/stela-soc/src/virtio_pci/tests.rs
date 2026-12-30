@@ -1,6 +1,25 @@
 use super::*;
 
 #[test]
+fn queue_limit_is_enforced_and_survives_reset() -> Result<()> {
+    for bad in [0, 3, 128] {
+        assert!(matches!(Function::with_queue_limit(2, bad), Err(Error::Queue)));
+    }
+    let mut device = Function::with_queue_limit(2, 4)?;
+    device.config_write(4, 2, 6)?;
+    assert_eq!(device.bar_read(24, 2)?, 4);
+    for (offset, width, value) in [(20, 1, 1), (20, 1, 3), (8, 4, 1), (12, 4, 1), (20, 1, 11)] {
+        device.bar_write(offset, width, value)?;
+    }
+    assert!(device.bar_write(24, 2, 8).is_err());
+    device.bar_write(24, 2, 2)?;
+    assert_eq!(device.bar_read(24, 2)?, 2);
+    device.bar_write(20, 1, 0)?;
+    assert_eq!(device.bar_read(24, 2)?, 4);
+    Ok(())
+}
+
+#[test]
 fn local_identity_is_scoped_and_rejects_foreign_messages() -> Result<()> {
     let query = b"SVID\x01\0\0\0";
     let mut reply = [0; 40];

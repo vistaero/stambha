@@ -202,20 +202,21 @@ fn vma2_aux_shares_sectors_and_has_independent_irq() {
     let id = board.bdif.unwrap();
     assert_eq!(m.bus.read(slot, Word, a), Ok(0x1a00106b));
     assert_eq!(m.bus.read(slot + 0x1000, Word, a), Ok(0xffff_ffff));
+    m.bus.write(slot + 16, Word, map.pci_base + 0x8000, a).unwrap();
+    m.bus.write(slot + 4, Half, 6, a).unwrap();
+    assert_eq!(m.bus.read(bar + 24, Half, a), Ok(4));
     let mut ram = Ram([0; 8192]);
     for (addr, width, value) in [
-        (slot + 16, Word, map.pci_base + 0x8000),
-        (slot + 4, Half, 6),
         (bar + 20, Byte, 1),
         (bar + 20, Byte, 3),
         (bar + 8, Word, 1),
         (bar + 12, Word, 1),
         (bar + 20, Byte, 11),
-        (bar + 24, Half, 2),
+        (bar + 24, Half, 4),
         (bar + 32, Double, 0),
-        (bar + 40, Double, 64),
-        // Two available slots end at byte 72. No EVENT_IDX was negotiated.
-        (bar + 48, Double, 72),
+        // Relative offsets observed on 26B131 with the AUX function.
+        (bar + 40, Double, 1024),
+        (bar + 48, Double, 1040),
         (bar + 28, Half, 1),
         (bar + 20, Byte, 15),
     ] {
@@ -231,22 +232,22 @@ fn vma2_aux_shares_sectors_and_has_independent_irq() {
         b[8..12].copy_from_slice(&len.to_le_bytes());
         b[12] = 1;
         b[14] = 1;
-        b[16..24].copy_from_slice(&1024u64.to_le_bytes());
+        b[16..24].copy_from_slice(&2048u64.to_le_bytes());
         b[24..28].copy_from_slice(&(529 - len).to_le_bytes());
         b[28] = 2;
-        b[66] = op + 1;
+        b[1026] = op + 1;
         b[256] = op;
         b[264] = 7;
         b[272..784].fill(99);
-        b[1024..1537].fill(255);
+        b[2048..2561].fill(255);
         m.bus.write(bar + 256, Half, 0, a).unwrap();
         board.pump(&mut m.bus, &mut ram, a).unwrap();
         let pci = m.bus.device::<Host>(board.pci).unwrap();
         assert!(pci.aux_irq() && !pci.disk_irq());
         assert_eq!(m.bus.read(bar + 512, Byte, a), Ok(1));
-        assert_eq!(ram.0[1024 + (528 - len) as usize], 0);
+        assert_eq!(ram.0[2048 + (528 - len) as usize], 0);
         if op == 0 {
-            assert_eq!(ram.0[1024..1536], [42; 512]);
+            assert_eq!(ram.0[2048..2560], [42; 512]);
         }
     }
     let mut data = [0; 512];
