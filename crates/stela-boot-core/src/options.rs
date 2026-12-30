@@ -773,6 +773,8 @@ pub struct System {
     pub storage: Option<Target>,
     /// Dedicated VMApple auxiliary partition, separate from the root disk.
     pub vma2_aux: Option<Target>,
+    /// Initialize only a completely blank Golden Gate AUX region 6.
+    pub vma2_init_ean: bool,
     /// Instead, this many bytes of engine memory back them, and nothing
     /// persists (`--storage-ram`).
     pub storage_ram: Option<u64>,
@@ -1048,6 +1050,7 @@ impl Default for System {
             storage_ram: None,
             nor: None,
             vma2_aux: None,
+            vma2_init_ean: false,
             restore: false,
             restore_source: None,
             restore_manifest: false,
@@ -1631,6 +1634,7 @@ impl fmt::Display for System {
         line.value("--storage-ram", self.storage_ram.map(Hex))?;
         line.value("--nor", written(&self.nor))?;
         line.value("--vma2-aux", written(&self.vma2_aux))?;
+        line.flag("--vma2-init-ean", self.vma2_init_ean)?;
         if self.preboot.is_some() {
             line.value("--preboot", written(&self.preboot))?;
         }

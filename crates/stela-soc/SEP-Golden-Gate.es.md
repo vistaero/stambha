@@ -1423,6 +1423,26 @@ cola 0 y ninguna en la 1. No hubo errores de sondeo. Se completaron
 de M. No hubo transporte conectado ni mensajes USB reales. Antes de
 enviar eventos hace falta verificar su formato y su secuencia de inicio.
 
+### Inicialización de EAN en el firmware
+
+Para Golden Gate 26B131, añadir `--vma2-init-ean` junto a
+`--vma2-aux SERIAL:GUID` en la configuración de una capa de prueba
+con AUX de 32 MiB. Es opcional y sustituye al paso `--init-ean` de
+Python. El firmware comprueba los 6 MiB de la región 6 antes de
+escribir la cabecera en una región vacía, solicita la persistencia
+y verifica la lectura. Si reconoce una cabecera con CRC válido
+conserva el contenido. Si detecta una cabecera desconocida o datos
+sin cabecera, detiene el arranque sin formatear. El firmware no crea
+entradas de xART.
+
+El ensayo 84 usó la misma capa temporal en dos arranques de 8 GiB.
+El primero mostró `EAN initialized=true` y completó 38 solicitudes AUX
+y 2256 de raíz. El segundo mostró `EAN initialized=false`, generación 2
+de NVRAM y 6 solicitudes AUX y 2252 de raíz completadas. AppleVPKeyStore
+recuperó 581 bytes de estado con d:0 y m:0. Ambos registraron EAN y se
+detuvieron en `operations_xart.c:2569`. La persistencia comprobada no
+resuelve la ausencia de la clave D.
+
 ## Comprobaciones pendientes
 
 1. Probar la desencapsulación y el ciclo de vida de un elemento temporal del llavero desde macOS.

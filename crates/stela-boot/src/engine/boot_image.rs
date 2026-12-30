@@ -107,6 +107,11 @@ pub(super) fn load(
         if let Some((regions, _, slots)) = entropy_regions {
             if let Some(disk) = aux {
                 load_aux_nvram(host, disk, slots).unwrap_or_else(|e| output::fatal(e));
+                if options.vma2_init_ean {
+                    let created = AppleDevices::initialize_vma2_ean(disk)
+                        .unwrap_or_else(|e| output::fatal(e));
+                    output::arguments(format_args!("VMA2 AUX EAN initialized={created}\n"));
+                }
             }
             // Same entropy source as the installed bundle. Keep all random
             // bytes out of the FAT image, its digest and the boot log.

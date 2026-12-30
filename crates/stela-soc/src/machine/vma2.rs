@@ -6,6 +6,7 @@ use crate::virtio_pci::bridge::vma2::{Host, Platform};
 use stela_contracts::dma::{DmaError, Iommu, Port};
 mod ctrr;
 mod bdif;
+mod ean;
 mod config_dma;
 mod clocks;
 mod surface;

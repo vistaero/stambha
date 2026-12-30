@@ -4,6 +4,10 @@ use super::*;
 fn vma2_aux_requires_a_separate_partition() {
     let aux = "STELAANS:77777777-1111-2222-3333-444444444444";
     let line = format!("--system --storage {DISK} --vma2-aux {aux}");
+    let init = format!("{line} --vma2-init-ean");
+    assert_eq!(round_trip(&init).to_string(), init);
+    assert!(System::parse("--system --vma2-init-ean").is_err());
+    assert!(System::parse(&format!("{init} --vma2-init-ean")).is_err());
     assert_eq!(round_trip(&line).to_string(), line);
     for bad in [format!("--system --vma2-aux {aux}"),
                 format!("--system --storage {DISK} --vma2-aux {DISK}"),

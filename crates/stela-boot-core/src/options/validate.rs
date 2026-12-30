@@ -2,6 +2,9 @@
 use super::*;
 
 pub(super) fn system(options: &System) -> Result<(), Error> {
+    if options.vma2_init_ean && options.vma2_aux.is_none() {
+        return Err(Error::Vma2Aux);
+    }
     if let Some(aux) = &options.vma2_aux
         && (options.bundle || options.nor.is_some() || options.restore_source.is_some()
             || aux.partition.is_zero()

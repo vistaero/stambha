@@ -469,6 +469,11 @@ impl ParseState<'_> {
                     return Err(Error::AnsBacking);
                 }
             }
+            "--vma2-init-ean" => {
+                if core::mem::replace(&mut options.vma2_init_ean, true) {
+                    return Err(Error::Vma2Aux);
+                }
+            }
             "--vma2-aux" => {
                 let target = partition(value().ok_or(Error::Vma2Aux)?, TargetArgument::Vma2Aux)?;
                 if options.vma2_aux.replace(target).is_some() {
