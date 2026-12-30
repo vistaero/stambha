@@ -1368,6 +1368,26 @@ identificar el formato del primer evento del host para la cola 0.
 La capacidad del descriptor no determina el tamaño de ese mensaje.
 No se ha demostrado una relación entre el transporte USB y el pánico.
 
+### Cuatro bancos USB y registros de control
+
+El ensayo 78 expone clase PCI 0x0c03fe, cuatro colas y dos palabras
+de control en BAR0 + 0x400 y + 0x404 según la
+[investigación de vphone, sección 5.2](https://lakr233.github.io/vphone-cli/research/Host/hypervisor_paravirt_accelerators_and_usb.html).
+La ubicación en la capacidad de configuración VirtIO es experimental.
+Las palabras conservan las escrituras hasta el reset. No implementan
+una conexión ni generan eventos de un host USB.
+
+En recuperación se habilitaron solo las colas 0 y 1, con cuatro
+cadenas pendientes en la primera, sin accesos a la nueva capacidad.
+El arranque normal de la misma capa registró seis fallos de sondeo
+de la cola 1. Se completaron 2257 solicitudes raíz y 30 AUX.
+El firmware 79 registra el primer error de sondeo por activación.
+En dos arranques normales consecutivos con la misma capa no se
+reprodujo el fallo USB. La segunda vez AppleVPKeyStore recuperó
+581 bytes de estado con d:0 y m:0. Ambas ejecuciones terminaron
+en operations_xart.c:2569. Ni la causa del fallo intermitente USB
+ni su relación con el aprovisionamiento están demostradas.
+
 ## Comprobaciones pendientes
 
 1. Probar la desencapsulación y el ciclo de vida de un elemento temporal del llavero desde macOS.

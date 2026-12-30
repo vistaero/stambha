@@ -1534,10 +1534,13 @@ fn finish<H: Host>(
             "VMA2 avp-ctrr CPU lock={:x?}\n", machine.cpu.memory_lock[0]
         ));
         if let Some(stats) = machine.devices.with(|d| d.vma2_usb_stats()) {
-            output::arguments(format_args!("VMA2 USB status/queues/activations/kicks={stats:?}\n"));
+            output::arguments(format_args!("VMA2 USB status/queues/activations/kicks/cfg-rw={stats:?}\n"));
         }
         if let Some(q) = machine.devices.with(|d| d.vma2_usb_queues()) {
             output::arguments(format_args!("VMA2 USB size/pending/head-len/flags/errors={q:?}\n"));
+        }
+        if let Some((index, error)) = machine.devices.with(|d| d.vma2_usb_error()) {
+            output::arguments(format_args!("VMA2 USB queue={index} first error={error:?}\n"));
         }
         if let Some(counts) = machine.devices.with(|d| d.bdif_stats()) {
             output::arguments(format_args!("VMA2 BDIF probes/reads/writes/errors={counts:?}\n"));

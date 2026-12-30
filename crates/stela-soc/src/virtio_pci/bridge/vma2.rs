@@ -159,12 +159,16 @@ impl Host {
         Ok(())
     }
 
-    pub(crate) fn usb_stats(&self) -> Option<[u64; 6]> {
+    pub(crate) fn usb_stats(&self) -> Option<[u64; 12]> {
         Some(self.usb.as_ref()?.stats())
     }
 
-    pub(crate) fn usb_queues(&self) -> Option<[[u64; 5]; 2]> {
+    pub(crate) fn usb_queues(&self) -> Option<[[u64; 5]; 4]> {
         Some(self.usb.as_ref()?.queues)
+    }
+
+    pub(crate) fn usb_error(&self) -> Option<(usize, Error)> {
+        self.usb.as_ref()?.first_error
     }
 
     pub(crate) fn usb_irq(&self) -> bool {

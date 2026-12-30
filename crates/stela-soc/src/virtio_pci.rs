@@ -17,7 +17,7 @@ const MAX: u16 = 256;
 const BAR_SIZE: u32 = 4096;
 const READY: u8 = 15;
 
-#[derive(Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Error {
     Access,
     State,

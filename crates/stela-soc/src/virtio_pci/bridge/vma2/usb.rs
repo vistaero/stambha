@@ -3,35 +3,48 @@
 use super::{Error, Function, Result};
 use crate::virtio_pci::{READY, word};
 
+const QUEUES: usize = 4;
+
 pub(super) struct Usb {
     pub function: Function,
     // Queue selector and banked common configuration (offsets 24..56).
-    // The active bank lives in Function. Both queues use the same doorbell.
+    // Mirror the selected bank into Function for common register validation.
     selected: u16,
-    other: [u8; 32],
+    banks: [[u8; 32]; QUEUES],
+    // Guest control words only. Neither implies an attached host.
+    control: [u8; 8],
+    control_access: [u64; 2],
     // Lifetime counters remain visible to the host after guest shutdown.
     activations: u64,
-    notifications: [u64; 2],
+    notifications: [u64; QUEUES],
     next_poll: u64,
-    pub queues: [[u64; 5]; 2],
+    pub queues: [[u64; 5]; QUEUES],
+    pub first_error: Option<(usize, Error)>,
 }
 
 impl Usb {
     pub fn new() -> Result<Self> {
         let mut function = Function::new(1)?;
         function.config[..4].copy_from_slice(&0x1a01106bu32.to_le_bytes());
-        function.config[10..12].copy_from_slice(&[3, 12]);
-        function.common[18] = 2;
-        let mut other = [0; 32];
-        other.copy_from_slice(&function.common[24..]);
+        function.config[9..12].copy_from_slice(&[0xfe, 3, 12]);
+        function.config[0x65] = 0x74;
+        function.config[0x74..0x78].copy_from_slice(&[9, 0, 16, 4]);
+        function.config[0x7c..0x80].copy_from_slice(&0x400u32.to_le_bytes());
+        function.config[0x80..0x84].copy_from_slice(&8u32.to_le_bytes());
+        function.common[18] = QUEUES as u8;
+        let mut bank = [0; 32];
+        bank.copy_from_slice(&function.common[24..]);
         Ok(Self {
             function,
             selected: 0,
-            other,
+            banks: [bank; QUEUES],
+            control: [0; 8],
+            control_access: [0; 2],
             activations: 0,
-            notifications: [0; 2],
+            notifications: [0; QUEUES],
             next_poll: 0,
-            queues: [[0; 5]; 2],
+            queues: [[0; 5]; QUEUES],
+            first_error: None,
         })
     }
 
@@ -43,26 +56,35 @@ impl Usb {
             return;
         }
         self.next_poll = port.access.now.saturating_add(24_000_000);
-        for (i, stats) in self.queues.iter_mut().enumerate() {
-            let bank = if i == self.selected as usize { &f.common[24..] } else { &self.other };
+        for (index, (bank, stats)) in self.banks.iter().zip(&mut self.queues).enumerate() {
+            if word(bank, 4) != 1 {
+                continue;
+            }
             match crate::virtio_pci::live::peek_posted(port, bank) {
                 Ok(snapshot) => stats[..4].copy_from_slice(&snapshot),
-                Err(_) => stats[4] = stats[4].saturating_add(1),
+                Err(error) => {
+                    self.first_error.get_or_insert((index, error));
+                    stats[4] = stats[4].saturating_add(1);
+                }
             }
         }
     }
 
-    pub fn stats(&self) -> [u64; 6] {
-        let mut enabled = [0; 2];
-        enabled[self.selected as usize] = u64::from(word(&self.function.common, 28));
-        enabled[1 - self.selected as usize] = u64::from(word(&self.other, 4));
+    pub fn stats(&self) -> [u64; 12] {
+        let enabled = self.banks.each_ref().map(|b| u64::from(word(b, 4)));
         [
             u64::from(self.function.common[20]),
             enabled[0],
             enabled[1],
+            enabled[2],
+            enabled[3],
             self.activations,
             self.notifications[0],
             self.notifications[1],
+            self.notifications[2],
+            self.notifications[3],
+            self.control_access[0],
+            self.control_access[1],
         ]
     }
 
@@ -71,17 +93,18 @@ impl Usb {
         match (off, size, write) {
             (22, 2, None) => return Ok(u64::from(self.selected)),
             (22, 2, Some(index)) => {
-                if index > 1 {
+                if index >= QUEUES as u64 {
                     return Err(Error::Queue);
                 }
                 if self.selected != index as u16 {
-                    self.other.swap_with_slice(&mut f.common[24..]);
+                    f.common[24..].copy_from_slice(&self.banks[index as usize]);
                     self.selected = index as u16;
                 }
                 return Ok(0);
             }
             (0x100, 2, Some(index)) => {
-                if index > 1 || f.common[20] != READY || f.config[4] & 4 == 0 {
+                if index >= QUEUES as u64 || word(&self.banks[index as usize], 4) != 1
+                    || f.common[20] != READY || f.config[4] & 4 == 0 {
                     return Err(Error::State);
                 }
                 let count = &mut self.notifications[index as usize];
@@ -89,21 +112,47 @@ impl Usb {
                 self.next_poll = 0;
                 return Ok(0);
             }
-            (20, 1, Some(15)) if word(&self.other, 4) != 1 => return Err(Error::State),
+            (0x400..=0x407, 1 | 2 | 4, _) if off + size <= 0x408 && off % size == 0 => {
+                let count = &mut self.control_access[usize::from(write.is_some())];
+                *count = count.saturating_add(1);
+                let start = off - 0x400;
+                if let Some(value) = write {
+                    self.control[start..start + size].copy_from_slice(&value.to_le_bytes()[..size]);
+                    return Ok(0);
+                }
+                return crate::virtio_pci::read(&self.control, start, size).map(u64::from);
+            }
+            (20, 1, Some(15)) if self.banks[..2].iter().any(|b| word(b, 4) != 1) => {
+                return Err(Error::State);
+            }
             _ => {}
         }
         if let Some(value) = write {
             let previous = f.common[20];
-            f.bar_write(off, size, value as u32)?;
+            // DRIVER_OK depends on the mandatory pair, even when the last
+            // inspected optional queue was left disabled.
+            if (off, size, value) == (20, 1, 15) {
+                f.common[24..].copy_from_slice(&self.banks[0]);
+                let result = f.bar_write(off, size, value as u32);
+                f.common[24..].copy_from_slice(&self.banks[self.selected as usize]);
+                result?;
+            } else {
+                f.bar_write(off, size, value as u32)?;
+                self.banks[self.selected as usize].copy_from_slice(&f.common[24..]);
+            }
             if previous != READY && f.common[20] == READY {
                 self.activations = self.activations.saturating_add(1);
-                self.queues = [[0; 5]; 2];
+                self.queues = [[0; 5]; QUEUES];
+                self.first_error = None;
                 self.next_poll = 0;
             }
             if (off, size, value) == (20, 1, 0) {
                 self.selected = 0;
-                f.common[18] = 2;
-                self.other.copy_from_slice(&f.common[24..]);
+                f.common[18] = QUEUES as u8;
+                self.control.fill(0);
+                for bank in &mut self.banks {
+                    bank.copy_from_slice(&f.common[24..]);
+                }
             }
             Ok(0)
         } else {

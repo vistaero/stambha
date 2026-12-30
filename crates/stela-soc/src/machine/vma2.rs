@@ -40,11 +40,15 @@ impl AppleDevices {
             .attach_usb().map_err(|_| MapError::InvalidSharedView)
     }
 
-    pub fn vma2_usb_queues(&self) -> Option<[[u64; 5]; 2]> {
+    pub fn vma2_usb_queues(&self) -> Option<[[u64; 5]; 4]> {
         self.bus.device::<Host>(self.vma2.as_ref()?.pci)?.usb_queues()
     }
 
-    pub fn vma2_usb_stats(&self) -> Option<[u64; 6]> {
+    pub fn vma2_usb_error(&self) -> Option<(usize, crate::virtio_pci::Error)> {
+        self.bus.device::<Host>(self.vma2.as_ref()?.pci)?.usb_error()
+    }
+
+    pub fn vma2_usb_stats(&self) -> Option<[u64; 12]> {
         self.bus.device::<Host>(self.vma2.as_ref()?.pci)?.usb_stats()
     }
 
@@ -368,9 +372,15 @@ fn vma2_usb_banks_queues_and_does_not_complete_disconnected_requests() {
     m.install_vma2_usb().unwrap();
     assert!(m.install_vma2_usb().is_err());
     assert_eq!(m.bus.read(slot, Word, a), Ok(0x1a01106b));
+    assert_eq!(m.bus.read(slot + 8, Word, a), Ok(0x0c03fe01));
+    assert_eq!(m.bus.read(slot + 0x7c, Word, a), Ok(0x400));
+    assert_eq!(m.bus.read(slot + 0x80, Word, a), Ok(8));
     m.bus.write(slot + 16, Word, map.pci_base + 0xc000, a).unwrap();
     m.bus.write(slot + 4, Half, 6, a).unwrap();
-    assert_eq!(m.bus.read(bar + 18, Half, a), Ok(2));
+    assert_eq!(m.bus.read(bar + 18, Half, a), Ok(4));
+    m.bus.write(bar + 0x404, Word, 1, a).unwrap();
+    assert_eq!(m.bus.read(bar + 0x404, Word, a), Ok(1));
+    assert_eq!(m.bus.read(bar + 0x400, Word, a), Ok(0));
     for (off, w, val) in [(20, Byte, 1), (20, Byte, 3), (8, Word, 1),
                          (12, Word, 1), (20, Byte, 11)] {
         m.bus.write(bar + off, w, val, a).unwrap();
@@ -384,7 +394,14 @@ fn vma2_usb_banks_queues_and_does_not_complete_disconnected_requests() {
         }
         m.bus.write(bar + 28, Half, 1, a).unwrap();
     }
+    for queue in [2, 3] {
+        m.bus.write(bar + 22, Half, queue, a).unwrap();
+        assert_eq!(m.bus.read(bar + 32, Double, a), Ok(0));
+        m.bus.write(bar + 32, Double, 4096 * queue, a).unwrap();
+    }
     m.bus.write(bar + 20, Byte, 15, a).unwrap();
+    assert_eq!(m.bus.read(bar + 32, Double, a), Ok(12288));
+    assert!(m.bus.write(bar + 256, Half, 3, a).is_err());
     m.bus.write(bar + 22, Half, 0, a).unwrap();
     assert_eq!(m.bus.read(bar + 32, Double, a), Ok(256));
     let mut ram = Ram([0; 8192]);
@@ -396,7 +413,7 @@ fn vma2_usb_banks_queues_and_does_not_complete_disconnected_requests() {
     ram.0[316] = 2;
     let before = ram.0;
     board.pump(&mut m.bus, &mut ram, a).unwrap();
-    assert_eq!(m.vma2_usb_queues(), Some([[8, 1, 64, 2, 0], [8, 0, 0, 0, 0]]));
+    assert_eq!(m.vma2_usb_queues(), Some([[8, 1, 64, 2, 0], [8, 0, 0, 0, 0], [0; 5], [0; 5]]));
     assert_eq!(ram.0, before);
     ram.0[4096 + 514] = 9; // producer overrun
     m.bus.write(slot + 4, Half, 2, a).unwrap();
@@ -406,17 +423,23 @@ fn vma2_usb_banks_queues_and_does_not_complete_disconnected_requests() {
     m.bus.write(slot + 4, Half, 6, a).unwrap();
     board.pump(&mut m.bus, &mut ram, a).unwrap();
     assert_eq!(m.vma2_usb_queues().unwrap()[1][4], 1);
+    assert_eq!(m.vma2_usb_error(), Some((1, crate::virtio_pci::Error::QueueOverrun(9, 8))));
     ram.0[4096 + 514] = 1;
     ram.0[4096 + 264] = 32;
     m.bus.write(bar + 256, Half, 1, a).unwrap();
     board.pump(&mut m.bus, &mut ram, a).unwrap();
     assert_eq!(m.vma2_usb_queues().unwrap()[1], [8, 1, 32, 0, 1]);
-    assert_eq!(m.vma2_usb_stats(), Some([15, 1, 1, 1, 0, 1]));
+    assert_eq!(m.vma2_usb_stats(), Some([15, 1, 1, 0, 0, 1, 0, 1, 0, 0, 2, 1]));
     assert_eq!(m.bus.read(bar + 512, Byte, a), Ok(0));
-    assert!(m.bus.write(bar + 22, Half, 2, a).is_err());
+    assert!(m.bus.write(bar + 22, Half, 4, a).is_err());
     m.bus.write(bar + 20, Byte, 0, a).unwrap();
-    assert_eq!(m.vma2_usb_stats(), Some([0, 0, 0, 1, 0, 1]));
-    assert_eq!(m.bus.read(bar + 18, Half, a), Ok(2));
+    assert_eq!(m.vma2_usb_stats(), Some([0, 0, 0, 0, 0, 1, 0, 1, 0, 0, 2, 1]));
+    assert_eq!(m.bus.read(bar + 18, Half, a), Ok(4));
+    assert_eq!(m.bus.read(bar + 0x404, Word, a), Ok(0));
+    for queue in 0..4 {
+        m.bus.write(bar + 22, Half, queue, a).unwrap();
+        assert_eq!(m.bus.read(bar + 32, Double, a), Ok(0));
+    }
 }
 
 #[test]
