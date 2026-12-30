@@ -206,6 +206,33 @@ impl Transport for Signing {
 }
 
 #[test]
+fn vma2_argumentless_root_requests_use_separate_ticket_caches() {
+    use super::super::answers::Answers;
+    let mut answers = Answers::new(super::super::store::tests::fixture(b"x", false));
+    let posts = alloc::rc::Rc::new(core::cell::Cell::new(0));
+    answers.signer = Some(Signer {
+        ecid: 0x77,
+        nonces: nonces(),
+        transport: alloc::boxed::Box::new(Signing {
+            posts: posts.clone(),
+            nonces: nonces(),
+        }),
+    });
+    for (kind, expected) in [
+        ("RecoveryOSRootTicketData", 1),
+        ("RootTicket", 2),
+        ("RecoveryOSRootTicketData", 2),
+        ("RootTicket", 2),
+    ] {
+        answers.plan(&Value::dict([
+            ("MsgType", Value::from("DataRequestMsg")),
+            ("DataType", Value::from(kind)),
+        ])).unwrap();
+        assert_eq!(posts.get(), expected);
+    }
+}
+
+#[test]
 fn the_root_ticket_is_apples_personalized_one_asked_once() {
     use super::super::answers::{Answers, Plan};
     let store = super::super::store::tests::fixture(b"x", false);

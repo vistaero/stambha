@@ -565,7 +565,18 @@ fn main() -> Result<()> {
             "Firmware/Manifests/restore/macOS Customer/apticket.vma2macosap.im4m",
             1 << 20,
         )?;
-        let domain = restore_domain(vma2, &stela_loader::im4m::parse(&ticket)?)?;
+        let global = stela_loader::im4m::parse(&ticket)?;
+        let domain = restore_domain(vma2, &global)?;
+        // Compare manifest metadata without treating a digest match as
+        // proof of signature validity or authorization to boot.
+        for name in ["KernelCache", "RestoreKernelCache", "RestoreRamDisk", "RestoreTrustCache"] {
+            let digest = field(field(manifest, name)?, "Digest")?
+                .as_data().ok_or("missing component digest")?;
+            let present = global.objects.iter().any(|object| object.properties.iter().any(|p| {
+                p.name == "DGST" && matches!(&p.value, stela_loader::im4m::Value::Data(d) if d == digest)
+            }));
+            println!("VMA2 global manifest {name} digest present={present}");
+        }
         if let Some(prop) = template.property("/chosen", "security-domain")
             && !prop.placeholder && prop.value != domain.to_le_bytes()
         {

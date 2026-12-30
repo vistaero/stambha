@@ -1641,6 +1641,22 @@ superó is_host_compatible. La prueba negativa con ID cero se cubrió en
 Rust, no en la VM. El ensayo 97 sin red terminó otra vez en update_ticket
 con RamrodErrorDomain/3. No se conectó el disco de uso habitual.
 
+### Análisis de las dos solicitudes de ticket del ensayo 97
+
+Las líneas 1556 y 1714 de target/vma2-v97/serial.log muestran que tanto
+RecoveryOSRootTicketData como RootTicket llegan sin Arguments. La ruta
+con firma seleccionaba la raíz AP en ambos casos al faltar IsRecoveryOS.
+Ahora el primer tipo selecciona explícitamente RecoveryOs. Una prueba
+con transporte simulado reproduce el orden observado y verifica que hay
+dos consultas y que las repeticiones usan las dos entradas de caché.
+
+La sesión sin firma del ensayo 97 siguió otra ruta. Al comparar los DGST
+del IM4M global de macOS Customer con la identidad 59 de 26B131, el
+inventario encontró KernelCache, pero no RestoreKernelCache, RestoreRamDisk
+ni RestoreTrustCache (target/v99.log). Esto distingue los componentes que
+figuran en el ticket. No es una validación de firma ni identifica la
+comprobación interna exacta que devolvió RamrodErrorDomain/3.
+
 ## Comprobaciones pendientes
 
 1. Probar la desencapsulación y el ciclo de vida de un elemento temporal del llavero desde macOS.

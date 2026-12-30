@@ -380,12 +380,16 @@ impl<R: ReadAt> Answers<R> {
     /// identity (idevicerestore's `tss` and `tss_recoveryos_root_ticket`),
     /// else the IPSW's global one.
     fn root(&mut self, identity: &Identity, args: &Value) -> Result<Ticket> {
-        let Some(signer) = self.signer.as_mut() else {
-            return self.global(identity, args, false);
-        };
         let root = match recovery_os(args)? {
             true => tss::Root::RecoveryOs,
             false => tss::Root::Ap,
+        };
+        self.root_for(identity, args, root)
+    }
+
+    fn root_for(&mut self, identity: &Identity, args: &Value, root: tss::Root) -> Result<Ticket> {
+        let Some(signer) = self.signer.as_mut() else {
+            return self.global(identity, args, false);
         };
         if let Some(ticket) = self.roots.get(&root) {
             return Ok(ticket.clone());
@@ -512,7 +516,13 @@ impl<R: ReadAt> Answers<R> {
                 ),
             ]))),
             "RootTicket" | "RecoveryOSRootTicketData" => {
-                let g = self.root(&identity, args)?;
+                // VMA2 restored sends both requests without Arguments.
+                // The recovery data type itself selects the recovery ticket.
+                let g = if kind == "RecoveryOSRootTicketData" {
+                    self.root_for(&identity, args, tss::Root::RecoveryOs)?
+                } else {
+                    self.root(&identity, args)?
+                };
                 Ok(Plan::Reply(Value::dict([(
                     "RootTicketData",
                     Value::Data(g.bytes().to_vec()),
