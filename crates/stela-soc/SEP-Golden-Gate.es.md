@@ -1407,6 +1407,22 @@ que no recibió el manifiesto de política local. AppleVPKeyStore informó
 de ausencia de la clave D y se repitió el pánico de derivación de M.
 No se ha establecido causalidad entre estos avisos.
 
+### Salida DMA de USB
+
+El ensayo 83 añade `vma2_usb_transmit` para que un transporte local
+pueda recoger una cadena de lectura de la cola 1 cuando esté preparado.
+La asignación de la cola 1 a salida sigue siendo una hipótesis. El límite
+de 128 KiB por trama se eligió por el tamaño observado en recepción.
+La prueba de placa verifica dos fragmentos, el índice de completados
+independiente de recepción y el rechazo de ciclos, direcciones fuera de
+RAM, descriptores de escritura y exceso de tamaño.
+
+En Golden Gate con 8 GiB y EAN nuevo quedaron cuatro cadenas en la
+cola 0 y ninguna en la 1. No hubo errores de sondeo. Se completaron
+2256 solicitudes raíz y 38 AUX antes del mismo pánico de derivación
+de M. No hubo transporte conectado ni mensajes USB reales. Antes de
+enviar eventos hace falta verificar su formato y su secuencia de inicio.
+
 ## Comprobaciones pendientes
 
 1. Probar la desencapsulación y el ciclo de vida de un elemento temporal del llavero desde macOS.

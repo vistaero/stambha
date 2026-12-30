@@ -175,6 +175,10 @@ impl Host {
         self.usb.as_mut().ok_or(Error::State)?.receive(port, frame)
     }
 
+    pub(crate) fn usb_transmit(&mut self, port: &mut Port<'_, '_>) -> Result<Option<alloc::vec::Vec<u8>>> {
+        self.usb.as_mut().ok_or(Error::State)?.transmit(port)
+    }
+
     pub(crate) fn usb_irq(&self) -> bool {
         self.usb.as_ref().is_some_and(|u| u.function.interrupt())
     }

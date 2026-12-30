@@ -18,6 +18,7 @@ pub(super) struct Usb {
     activations: u64,
     notifications: [u64; QUEUES],
     next_poll: u64,
+    tx_consumed: u16,
     pub queues: [[u64; 5]; QUEUES],
     pub first_error: Option<(usize, Error)>,
 }
@@ -43,6 +44,7 @@ impl Usb {
             activations: 0,
             notifications: [0; QUEUES],
             next_poll: 0,
+            tx_consumed: 0,
             queues: [[0; 5]; QUEUES],
             first_error: None,
         })
@@ -60,7 +62,11 @@ impl Usb {
             if word(bank, 4) != 1 {
                 continue;
             }
-            let consumed = if index == 0 { f.consumed } else { 0 };
+            let consumed = match index {
+                0 => f.consumed,
+                1 => self.tx_consumed,
+                _ => 0,
+            };
             match crate::virtio_pci::live::peek_posted(port, bank, consumed) {
                 Ok(snapshot) => stats[..4].copy_from_slice(&snapshot),
                 Err(error) => {
@@ -79,6 +85,15 @@ impl Usb {
         let delivered = self.function.receive_frame(port, &self.banks[0], frame)?;
         self.next_poll = 0;
         Ok(delivered)
+    }
+
+    pub fn transmit(
+        &mut self,
+        port: &mut stela_contracts::dma::Port<'_, '_>,
+    ) -> Result<Option<alloc::vec::Vec<u8>>> {
+        let frame = self.function.transmit_frame(port, &self.banks[1], &mut self.tx_consumed)?;
+        self.next_poll = 0;
+        Ok(frame)
     }
 
     pub fn stats(&self) -> [u64; 12] {
@@ -159,6 +174,7 @@ impl Usb {
             }
             if (off, size, value) == (20, 1, 0) {
                 self.selected = 0;
+                self.tx_consumed = 0;
                 f.common[18] = QUEUES as u8;
                 self.control.fill(0);
                 for bank in &mut self.banks {

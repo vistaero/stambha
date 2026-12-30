@@ -48,13 +48,31 @@ impl AppleDevices {
         access: &mut Access<'_>,
         frame: &[u8],
     ) -> Result<bool, crate::virtio_pci::Error> {
+        self.usb_transfer(memory, access, |pci, port| pci.usb_receive(port, frame))
+    }
+
+    /// Fetch one outbound frame only when the host transport is ready.
+    pub fn vma2_usb_transmit(
+        &mut self,
+        memory: &mut dyn Memory,
+        access: &mut Access<'_>,
+    ) -> Result<Option<Vec<u8>>, crate::virtio_pci::Error> {
+        self.usb_transfer(memory, access, Host::usb_transmit)
+    }
+
+    fn usb_transfer<T>(
+        &mut self,
+        memory: &mut dyn Memory,
+        access: &mut Access<'_>,
+        transfer: impl FnOnce(&mut Host, &mut Port<'_, '_>) -> Result<T, crate::virtio_pci::Error>,
+    ) -> Result<T, crate::virtio_pci::Error> {
         use crate::virtio_pci::Error;
         let board = self.vma2.as_ref().ok_or(Error::State)?;
         let mut guard = ctrr::DmaGuard(board.lock(&self.bus));
         let mut port = Port { memory, iommu: &mut guard, stream: 0, access };
         let (pci, gic) = self.bus.pair_mut::<Host, Gic>(board.pci, board.gic)
             .ok_or(Error::State)?;
-        let delivered = pci.usb_receive(&mut port, frame)?;
+        let delivered = transfer(pci, &mut port)?;
         gic.line(pci.intx().0 as usize + 3, pci.usb_irq());
         Ok(delivered)
     }
@@ -379,7 +397,7 @@ fn test_board() -> AppleDevices {
 }
 
 #[test]
-fn vma2_usb_banks_queues_and_completes_rx_only_for_host_frames() {
+fn vma2_usb_banks_queues_and_completes_frames_only_on_host_demand() {
     use stela_contracts::bus::Width::*;
     let mut m = test_board();
     let map = Platform::GOLDEN_GATE;
@@ -483,10 +501,43 @@ fn vma2_usb_banks_queues_and_completes_rx_only_for_host_frames() {
     assert_eq!(m.bus.read(bar + 512, Byte, a), Ok(0));
     m.vma2.as_ref().unwrap().pump(&mut m.bus, &mut ram, a).unwrap();
     assert_eq!(m.vma2_usb_queues().unwrap()[0], [8, 0, 0, 0, 0]);
+    // TX is independent of the two RX completions above. No second kick
+    // should be necessary to pull the already pending chain.
+    let tx = 4096;
+    ram.0[tx + 256..tx + 264].copy_from_slice(&6000u64.to_le_bytes());
+    ram.0[tx + 264] = 2;
+    ram.0[tx + 268] = 1;
+    ram.0[tx + 270] = 1;
+    ram.0[tx + 272..tx + 280].copy_from_slice(&6100u64.to_le_bytes());
+    ram.0[tx + 280] = 3;
+    ram.0[tx + 284] = 1;
+    ram.0[6000..6002].copy_from_slice(&[1, 2]);
+    ram.0[6100..6103].copy_from_slice(&[3, 4, 5]);
+    let unchanged = ram.0;
+    assert_eq!(m.vma2_usb_transmit(&mut ram, a), Err(Error::InvalidDescriptor(0)));
+    assert_eq!(ram.0, unchanged);
+    ram.0[tx + 284] = 2;
+    assert_eq!(m.vma2_usb_transmit(&mut ram, a), Err(Error::DescriptorFlags(2)));
+    ram.0[tx + 284] = 0;
+    ram.0[tx + 282] = 2;
+    assert_eq!(m.vma2_usb_transmit(&mut ram, a), Err(Error::TransferSize(131077)));
+    ram.0[tx + 282] = 0;
+    ram.0[tx + 272..tx + 280].copy_from_slice(&8191u64.to_le_bytes());
+    assert_eq!(m.vma2_usb_transmit(&mut ram, a), Err(Error::Dma));
+    ram.0[tx + 272..tx + 280].copy_from_slice(&6100u64.to_le_bytes());
+    assert_eq!(ram.0[tx + 770], 0);
+    assert_eq!(m.bus.read(bar + 512, Byte, a), Ok(0));
+    assert_eq!(m.vma2_usb_transmit(&mut ram, a), Ok(Some(vec![1, 2, 3, 4, 5])));
+    assert_eq!(&ram.0[tx + 770..tx + 780], &[1, 0, 0, 0, 0, 0, 0, 0, 0, 0]);
+    assert_eq!(m.bus.read(bar + 512, Byte, a), Ok(1));
+    assert_eq!(m.vma2_usb_transmit(&mut ram, a), Ok(None));
+    m.vma2.as_ref().unwrap().pump(&mut m.bus, &mut ram, a).unwrap();
+    assert_eq!(m.vma2_usb_queues().unwrap()[1], [8, 0, 0, 0, 1]);
     assert!(m.bus.write(bar + 22, Half, 4, a).is_err());
     m.bus.write(bar + 20, Byte, 0, a).unwrap();
     assert_eq!(m.vma2_usb_stats(), Some([0, 0, 0, 0, 0, 1, 0, 1, 0, 0, 2, 1]));
     assert_eq!(m.vma2_usb_receive(&mut ram, a, &[9]), Err(Error::State));
+    assert_eq!(m.vma2_usb_transmit(&mut ram, a), Err(Error::State));
     assert_eq!(m.bus.read(bar + 18, Half, a), Ok(4));
     assert_eq!(m.bus.read(bar + 0x404, Word, a), Ok(0));
     for queue in 0..4 {

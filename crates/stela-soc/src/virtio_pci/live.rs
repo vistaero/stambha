@@ -86,7 +86,34 @@ impl SplitRing {
 }
 
 #[cfg(any(test, feature = "vma2-pcie"))]
+const USB_FRAME_LIMIT: usize = 128 * 1024;
+
+#[cfg(any(test, feature = "vma2-pcie"))]
 impl SplitRing {
+    fn completion(&self, p: &mut Port<'_, '_>, consumed: u16) -> Result<(u64, u64)> {
+        let entry = self.used.start + 4 + 8 * u64::from(consumed % self.n);
+        let idx = self.used.start + 2;
+        p.check(entry, 8, true).map_err(|_| Error::Dma)?;
+        p.check(idx, 2, true).map_err(|_| Error::Dma)?;
+        Ok((entry, idx))
+    }
+
+    fn publish(
+        p: &mut Port<'_, '_>,
+        (entry, idx): (u64, u64),
+        consumed: &mut u16,
+        head: u16,
+        written: usize,
+    ) -> Result<()> {
+        let item = u64::from(head) | ((written as u64) << 32);
+        let next = consumed.wrapping_add(1);
+        p.write(entry, &item.to_le_bytes()).map_err(|_| Error::Dma)?;
+        core::sync::atomic::fence(core::sync::atomic::Ordering::Release);
+        p.write(idx, &next.to_le_bytes()).map_err(|_| Error::Dma)?;
+        *consumed = next;
+        Ok(())
+    }
+
     fn first(&self, p: &mut Port<'_, '_>, consumed: u16) -> Result<(u16, [u8; 16])> {
         let slot = u64::from(consumed % self.n);
         let head = u16::from_le_bytes(fetch(p, self.avail.start + 4 + 2 * slot)?);
@@ -124,7 +151,7 @@ impl Function {
         if self.common[20] != READY || self.config[4] & 6 != 6 || word(bank, 4) != 1 {
             return Err(Error::State);
         }
-        if frame.is_empty() || frame.len() > 131072 {
+        if frame.is_empty() || frame.len() > USB_FRAME_LIMIT {
             return Err(Error::TransferSize(frame.len()));
         }
         let ring = SplitRing::layout(bank)?;
@@ -143,22 +170,68 @@ impl Function {
         if [&ring.desc, &ring.avail, &ring.used].iter().any(|r| overlap(r, &buf)) {
             return Err(Error::BufferOverlap);
         }
-        let entry = ring.used.start + 4 + 8 * u64::from(self.consumed % ring.n);
-        let idx = ring.used.start + 2;
-        for (addr, len) in [(buf.start, frame.len()), (entry, 8), (idx, 2)] {
-            p.check(addr, len, true).map_err(|_| Error::Dma)?;
-        }
-        let item = u64::from(head) | ((frame.len() as u64) << 32);
-        let next = self.consumed.wrapping_add(1);
+        let completion = ring.completion(p, self.consumed)?;
+        p.check(buf.start, frame.len(), true).map_err(|_| Error::Dma)?;
         p.write(buf.start, frame).map_err(|_| Error::Dma)?;
-        p.write(entry, &item.to_le_bytes()).map_err(|_| Error::Dma)?;
-        core::sync::atomic::fence(core::sync::atomic::Ordering::Release);
-        p.write(idx, &next.to_le_bytes()).map_err(|_| Error::Dma)?;
-        self.consumed = next;
+        SplitRing::publish(p, completion, &mut self.consumed, head, frame.len())?;
         if flags & 1 == 0 {
             self.isr |= 1;
         }
         Ok(true)
+    }
+
+    /// Pull one readable chain on demand. Discard partial copies on error.
+    #[cfg(any(test, feature = "vma2-pcie"))]
+    pub(super) fn transmit_frame(
+        &mut self,
+        p: &mut Port<'_, '_>,
+        bank: &[u8],
+        consumed: &mut u16,
+    ) -> Result<Option<alloc::vec::Vec<u8>>> {
+        if self.common[20] != READY || self.config[4] & 6 != 6 || word(bank, 4) != 1 {
+            return Err(Error::State);
+        }
+        let ring = SplitRing::layout(bank)?;
+        let (count, flags) = ring.pending(p, *consumed)?;
+        if count == 0 {
+            return Ok(None);
+        }
+        let completion = ring.completion(p, *consumed)?;
+        let (head, mut d) = ring.first(p, *consumed)?;
+        let mut seen = [false; super::MAX as usize];
+        seen[head as usize] = true;
+        let mut frame = alloc::vec::Vec::new();
+        loop {
+            let bits = word(&d, 12);
+            if bits & !1 != 0 {
+                return Err(Error::DescriptorFlags(bits));
+            }
+            let len = dword(&d, 8) as usize;
+            let start = frame.len();
+            if len > USB_FRAME_LIMIT - start {
+                return Err(Error::TransferSize(start.saturating_add(len)));
+            }
+            let buf = range(address(&d, 0), len, 1)?;
+            if [&ring.desc, &ring.avail, &ring.used].iter().any(|r| overlap(r, &buf)) {
+                return Err(Error::BufferOverlap);
+            }
+            frame.resize(start + len, 0);
+            p.read(buf.start, &mut frame[start..]).map_err(|_| Error::Dma)?;
+            if bits == 0 {
+                break;
+            }
+            let id = word(&d, 14);
+            if id >= ring.n || core::mem::replace(&mut seen[id as usize], true) {
+                return Err(Error::InvalidDescriptor(id));
+            }
+            d = fetch(p, ring.desc.start + 16 * u64::from(id))?;
+        }
+        // The device wrote no bytes into the guest's data buffers.
+        SplitRing::publish(p, completion, consumed, head, 0)?;
+        if flags & 1 == 0 {
+            self.isr |= 1;
+        }
+        Ok(Some(frame))
     }
 
     pub(crate) fn service_dma(
