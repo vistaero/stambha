@@ -21,7 +21,11 @@ pub enum Error {
     Access,
     State,
     Queue,
-    RingOverlap,
+    RingOverlap {
+        entries: u16,
+        avail_from_desc: i128,
+        used_from_desc: i128,
+    },
     RingAlignment,
     QueueOverrun(u16, u16),
     InvalidDescriptor(u16),

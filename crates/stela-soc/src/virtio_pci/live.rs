@@ -68,7 +68,11 @@ impl Function {
         let avail = ring(40, 4 + 2 * n as usize, 2)?;
         let used = ring(48, 4 + 8 * n as usize, 4)?;
         if overlap(&desc, &avail) || overlap(&desc, &used) || overlap(&avail, &used) {
-            return Err(Error::RingOverlap);
+            return Err(Error::RingOverlap {
+                entries: n,
+                avail_from_desc: i128::from(avail.start) - i128::from(desc.start),
+                used_from_desc: i128::from(used.start) - i128::from(desc.start),
+            });
         }
         let header = fetch::<4>(p, avail.start)?;
         let count = word(&header, 2).wrapping_sub(self.consumed);
@@ -161,4 +165,38 @@ impl Function {
         }
         Ok(count)
     }
+}
+
+#[test]
+fn overlap_reports_relative_layout_before_dma() {
+    use stela_contracts::{
+        bus::Access,
+        dma::{Physical, test_support::Ram},
+        interrupt::InterruptLatch,
+    };
+    let mut device = Function::new(2).unwrap();
+    device.config[4] = 6;
+    device.common[20] = READY;
+    device.common[24..26].copy_from_slice(&64u16.to_le_bytes());
+    for (offset, addr) in [(32, 4096u64), (40, 4096 + 1024), (48, 4096 + 1024 + 128)] {
+        device.common[offset..offset + 8].copy_from_slice(&addr.to_le_bytes());
+    }
+    let mut latch = InterruptLatch::new();
+    let mut access = Access::new(0, 0, &mut latch);
+    let mut ram = Ram::new(0, 64);
+    let mut port = Port {
+        memory: &mut ram,
+        iommu: &mut Physical,
+        stream: 0,
+        access: &mut access,
+    };
+    assert_eq!(
+        device.service_dma(&mut port, &mut Identity(None)),
+        Err(Error::RingOverlap {
+            entries: 64,
+            avail_from_desc: 1024,
+            used_from_desc: 1152,
+        })
+    );
+    assert_eq!(device.consumed, 0);
 }
