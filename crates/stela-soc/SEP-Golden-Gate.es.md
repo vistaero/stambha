@@ -1180,6 +1180,40 @@ solo por los contadores. Quedan por comprobar el formato de la región
 EAN y el origen del rechazo intermitente de cola. Ninguna ejecución
 alcanzó `commit-boot-mode` ni permitió probar ADI.
 
+### EAN vacío en Golden Gate 26B131
+
+En la tabla `util` de esta imagen VMA2, la región 6 ocupa los últimos
+6 MiB de AUX desde el desplazamiento de 26 MiB. Las dos páginas que
+cambiaron en el ensayo 60 pertenecían a la región 2. Para una capa nueva
+con EAN vacío, añadir `--init-ean` a la invocación de `vma2_aux.py`.
+El script rechaza una región con cualquier byte ocupado. Para reutilizar
+un AUX ya inicializado usar solo `--aux`. El archivo de entrada queda
+intacto. La cabecera de 4096 bytes contiene versión 1, firma 0xeaeaeaea,
+cero entradas, capacidad en bytes, primer byte libre y CRC32 al final.
+El resto del contenido lo genera el invitado.
+
+En el primer arranque 61 el controlador registró EAN y completó 20
+lecturas y 18 escrituras AUX sin errores. Tras cerrar QEMU, el recuento
+era 2, el primer byte libre 12288 y el CRC32 válido. Al arrancar otra vez
+la misma capa, AppleVPKeyStore cargó los 581 bytes de estado guardados
+en el arranque anterior. Hubo 5 lecturas y 1 escritura sin errores.
+Desapareció el fallo de `eanWrite proposed`. Ambos arranques llegaron a
+`select-boot-mode` pero AppleVPKeyStore indicó `no D-key present` y el
+kernel se detuvo en `operations_xart.c:2569`. La persistencia del estado
+no confirma que se haya completado la inicialización de la instalación.
+Para el siguiente ensayo hay que contrastar la preparación del disco
+y su AUX durante una instalación VMA2 con el uso de una instalación
+procedente de J473DEV. No copiar material de claves entre plataformas.
+
+El transporte excluye del cálculo de solapamiento las dos palabras
+opcionales de evento cuando no se ofrece EVENT_IDX. El ensayo unitario
+de AUX coloca el anillo usado justo después del disponible. Los errores
+DMA distinguen alineación, solapamiento, exceso de entradas y descriptores
+inválidos. El aviso genérico del ensayo 59 no identifica cuál ocurrió.
+En un tercer arranque sobre la misma capa se recuperó el estado, pero
+el mismo fallo se produjo durante `data-protection`. En ninguno de los
+tres se reprodujo el rechazo de cola ni se llegó a `commit-boot-mode`.
+
 ## Comprobaciones pendientes
 
 1. Probar la desencapsulación y el ciclo de vida de un elemento temporal del llavero desde macOS.

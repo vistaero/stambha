@@ -12,6 +12,22 @@ import zlib
 from pathlib import Path
 
 
+# Golden Gate 26B131, VMA2 device tree "util" region 6.
+EAN_OFFSET = 26 << 20
+EAN_SIZE = 6 << 20
+
+
+def initialize_ean(aux):
+    """Format only a pristine EAN region, in the overlay's private copy."""
+    if len(aux) != 32 << 20 or any(memoryview(aux)[EAN_OFFSET:]):
+        raise ValueError("expected an empty Golden Gate EAN region")
+    header = bytearray(4096)
+    # Version, signature, zero images, region length and first free byte.
+    struct.pack_into("<5I", header, 0, 1, 0xeaeaeaea, 0, EAN_SIZE, len(header))
+    struct.pack_into("<I", header, 4092, zlib.crc32(header[:4092]))
+    return aux[:EAN_OFFSET] + header + aux[EAN_OFFSET + len(header):]
+
+
 def build(args):
     base = args.base.resolve(strict=True)
     dest = args.overlay.absolute()
@@ -58,8 +74,11 @@ def build(args):
         regions = [("head", 0, mbr+gpt(True)+table),
                                 ("tail", (total-33)*512, table+gpt(False)),
                                 ("old", (old-33)*512, bytes(33*512))]
-        if args.aux:
-            regions.append(("bdif-data", size, args.aux.read_bytes()))
+        if args.aux or args.init_ean:
+            data = args.aux.read_bytes() if args.aux else bytes(32 << 20)
+            if args.init_ean:
+                data = initialize_ean(data)
+            regions.append(("bdif-data", size, data))
         for name, pos, data in regions:
             (work / name).write_bytes(data)
             opts = (f"driver=raw,offset={pos},size={len(data)},file.driver=qcow2,"
@@ -80,4 +99,6 @@ if __name__ == "__main__":
     parser.add_argument("overlay", type=Path)
     parser.add_argument("--img", default="qemu-img")
     parser.add_argument("--aux", type=Path)
+    parser.add_argument("--init-ean", action="store_true",
+                        help="initialize blank EAN in the Golden Gate overlay only")
     build(parser.parse_args())
