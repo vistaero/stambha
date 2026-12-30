@@ -22,13 +22,27 @@ impl AppleDevices {
         if board.bdif.is_some() || id.read_only || id.block_size != 512 || blocks != 65536 {
             return Err(MapError::InvalidSharedView);
         }
+        // Publish both views only once the MMIO mapping succeeds.
+        let pci = board.pci;
+        let shared = stela_drivers::block::Shared::new(disk);
+        let attach = self.bus.device::<Host>(pci).ok_or(MapError::UnknownDevice)?
+            .prepare_aux(Box::new(shared.whole())).map_err(|_| MapError::InvalidSharedView)?;
         let aux = Aux {
-            disk,
+            disk: Box::new(shared.whole()),
             request: None,
             counts: [0; 4],
         };
         board.bdif = Some(self.bus.install(Box::new(aux), &[(BASE, 0x10000, 0)])?);
+        attach(self.bus.device_mut::<Host>(pci).ok_or(MapError::UnknownDevice)?);
         Ok(blocks)
+    }
+
+    pub fn vma2_aux_io(&self) -> Option<[u64; 2]> {
+        self.bus.device::<Host>(self.vma2.as_ref()?.pci)?.aux_io()
+    }
+
+    pub fn vma2_aux_requests(&self) -> Option<[u64; 6]> {
+        self.bus.device::<Host>(self.vma2.as_ref()?.pci)?.aux_requests()
     }
 
     pub fn bdif_stats(&self) -> Option<[u64; 4]> {
@@ -169,6 +183,76 @@ fn bdif_round_trip_and_refusals() {
 }
 fn address(b: &[u8], i: usize) -> u64 {
     u64::from_le_bytes(b[i..i + 8].try_into().unwrap())
+}
+
+#[test]
+fn vma2_aux_shares_sectors_and_has_independent_irq() {
+    use stela_contracts::{bus::Width::*, interrupt::InterruptLatch};
+    use stela_drivers::block::RamDisk;
+
+    let mut m = test_board();
+    let map = Platform::GOLDEN_GATE;
+    let slot = map.ecam + 0x10000;
+    let bar = map.mmio + 0x8000;
+    let mut latch = InterruptLatch::new();
+    let a = &mut Access::new(0, 0, &mut latch);
+    assert_eq!(m.bus.read(slot, Word, a), Ok(0xffff_ffff));
+    m.install_bdif(Box::new(RamDisk::new("aux", 65536, 512))).unwrap();
+    let board = m.vma2.as_ref().unwrap();
+    let id = board.bdif.unwrap();
+    assert_eq!(m.bus.read(slot, Word, a), Ok(0x1a00106b));
+    assert_eq!(m.bus.read(slot + 0x1000, Word, a), Ok(0xffff_ffff));
+    let mut ram = Ram([0; 8192]);
+    for (addr, width, value) in [
+        (slot + 16, Word, map.pci_base + 0x8000),
+        (slot + 4, Half, 6),
+        (bar + 20, Byte, 1),
+        (bar + 20, Byte, 3),
+        (bar + 8, Word, 1),
+        (bar + 12, Word, 1),
+        (bar + 20, Byte, 11),
+        (bar + 24, Half, 2),
+        (bar + 32, Double, 0),
+        (bar + 40, Double, 64),
+        (bar + 48, Double, 128),
+        (bar + 28, Half, 1),
+        (bar + 20, Byte, 15),
+    ] {
+        m.bus.write(addr, width, value, a).unwrap();
+    }
+    assert_eq!(m.bus.read(bar + 0x33c, Word, a), Ok(2));
+    assert_eq!(m.bus.read(bar + 0x300, Double, a), Ok(65536));
+    m.bus.device_mut::<Aux>(id).unwrap().disk.write(7, &[42; 512]).unwrap();
+    for op in [0u8, 1] {
+        let b = &mut ram.0;
+        let len = if op == 0 { 16u32 } else { 528 };
+        b[..8].copy_from_slice(&256u64.to_le_bytes());
+        b[8..12].copy_from_slice(&len.to_le_bytes());
+        b[12] = 1;
+        b[14] = 1;
+        b[16..24].copy_from_slice(&1024u64.to_le_bytes());
+        b[24..28].copy_from_slice(&(529 - len).to_le_bytes());
+        b[28] = 2;
+        b[66] = op + 1;
+        b[256] = op;
+        b[264] = 7;
+        b[272..784].fill(99);
+        b[1024..1537].fill(255);
+        m.bus.write(bar + 256, Half, 0, a).unwrap();
+        board.pump(&mut m.bus, &mut ram, a).unwrap();
+        let pci = m.bus.device::<Host>(board.pci).unwrap();
+        assert!(pci.aux_irq() && !pci.disk_irq());
+        assert_eq!(m.bus.read(bar + 512, Byte, a), Ok(1));
+        assert_eq!(ram.0[1024 + (528 - len) as usize], 0);
+        if op == 0 {
+            assert_eq!(ram.0[1024..1536], [42; 512]);
+        }
+    }
+    let mut data = [0; 512];
+    m.bus.device_mut::<Aux>(id).unwrap().disk.read(7, &mut data).unwrap();
+    assert_eq!(data, [99; 512]);
+    assert_eq!(m.vma2_aux_io(), Some([2, 2]));
+    assert_eq!(m.vma2_aux_requests(), Some([1, 1, 0, 0, 0, 0]));
 }
 
 impl Aux {

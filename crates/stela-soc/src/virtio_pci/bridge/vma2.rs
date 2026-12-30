@@ -128,6 +128,7 @@ impl Platform {
                 endpoint,
                 identity: Identity(ecid),
                 disk: None,
+                aux: None,
                 pending: false,
             }),
             &[
@@ -143,6 +144,7 @@ pub struct Host {
     endpoint: Function,
     identity: Identity,
     disk: Option<Disk>,
+    aux: Option<Disk>,
     pending: bool,
 }
 impl Host {
@@ -150,8 +152,31 @@ impl Host {
         if self.disk.is_some() {
             return Err(Error::State);
         }
-        self.disk = Some(Disk::new(device)?);
+        self.disk = Some(Disk::new(device, storage::Role::Root)?);
         Ok(())
+    }
+
+    pub(crate) fn prepare_aux(
+        &self,
+        device: Box<dyn BlockDevice>,
+    ) -> Result<impl FnOnce(&mut Host) + use<>> {
+        if self.aux.is_some() {
+            return Err(Error::State);
+        }
+        let disk = Disk::new(device, storage::Role::Aux)?;
+        Ok(move |host: &mut Host| host.aux = Some(disk))
+    }
+
+    pub(crate) fn aux_irq(&self) -> bool {
+        self.aux.as_ref().is_some_and(|d| d.function.interrupt())
+    }
+
+    pub(crate) fn aux_io(&self) -> Option<[u64; 2]> {
+        Some(self.aux.as_ref()?.io)
+    }
+
+    pub(crate) fn aux_requests(&self) -> Option<[u64; 6]> {
+        Some(self.aux.as_ref()?.requests)
     }
 
     pub fn disk_irq(&self) -> bool {
@@ -167,11 +192,10 @@ impl Host {
     }
 
     pub fn service(&mut self, port: &mut Port<'_, '_>) -> Result<u16> {
-        let done = if let Some(disk) = &mut self.disk {
-            disk.service(port)?
-        } else {
-            0
-        };
+        let mut done = 0;
+        for disk in self.disk.iter_mut().chain(self.aux.iter_mut()) {
+            done += disk.service(port)?;
+        }
         if !core::mem::take(&mut self.pending) {
             return Ok(done);
         }
@@ -200,10 +224,13 @@ impl Host {
         }
         if (map.ecam..map.mmio).contains(&pa) {
             let off = (pa - map.ecam) as usize;
-            if (0x8000..0x9000).contains(&off)
-                && let Some(disk) = &mut self.disk
-            {
-                let off = off - 0x8000;
+            let disk = match off {
+                0x8000..0x9000 => self.disk.as_mut(),
+                0x10000..0x11000 => self.aux.as_mut(),
+                _ => None,
+            };
+            if let Some(disk) = disk {
+                let off = off & 0xfff;
                 if off >= 256 {
                     return Ok(0);
                 }
@@ -228,10 +255,10 @@ impl Host {
         if !(map.mmio..map.mmio + map.bytes).contains(&pa) {
             return Err(Error::Access);
         }
-        if let Some(disk) = &mut self.disk
-            && let Some(off) = disk.function.decode(pa - map.mmio + map.pci_base, size)
-        {
-            return disk.access(off, size, write);
+        for disk in self.disk.iter_mut().chain(self.aux.iter_mut()) {
+            if let Some(off) = disk.function.decode(pa - map.mmio + map.pci_base, size) {
+                return disk.access(off, size, write);
+            }
         }
         let Some(off) = self.endpoint.decode(pa - map.mmio + map.pci_base, size) else {
             return Ok(width.mask());

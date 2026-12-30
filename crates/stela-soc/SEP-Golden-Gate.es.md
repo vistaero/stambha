@@ -1142,12 +1142,43 @@ y reserva AUX para BDIF. En QEMU el [tipo de disco VMApple](https://github.com/q
 ocupa el campo `max_secure_erase_sectors`. La [enumeración](https://github.com/qemu/qemu/blob/master/qapi/virtio.json)
 asigna 1 a raíz y 2 a AUX.
 
-La prueba discriminante es presentar la misma partición AUX de 32 MiB
-por BDIF y por una segunda función VirtIO con rol 2, cola e interrupción
-propias. Mantener el límite del disco raíz y una única vista coherente
-de AUX. Verificar por separado el segundo rol, el registro de EAN, el
-fin de ambas esperas y `commit-boot-mode`. La coincidencia de las pilas
-no demuestra que el segundo disco baste ni vincula esta espera con ADI.
+### Segundo disco VirtIO y registro de EAN
+
+Desde el ensayo 58, `--vma2-aux` publica la partición de 32 MiB en
+BDIF y en PCI 00:02.0 (rol 2, INTID 66). Dos ventanas de `Shared`
+acceden a los mismos sectores. El disco raíz conserva su geometría
+y su interrupción. Sin AUX, el slot 2 permanece vacío.
+
+La prueba `vma2_aux_shares_sectors_and_has_independent_irq` comprueba
+el acceso en ambas direcciones entre la cola VirtIO y el backend de
+BDIF. La prueba `bdif_round_trip_and_refusals` cubre el DMA de BDIF.
+El transporte procesa la barrera VMApple 0x10000 en orden y vacía la
+caché si el dispositivo la anuncia. Los contadores de solicitudes no
+recogen los datos transferidos.
+
+Golden Gate enumeró `fDeviceRole 1` y `fDeviceRole 2`, creó siete
+regiones de utilidad y anunció `EAN Registration done`. En el ensayo
+58, con una imagen AUX de ceros, apareció `EAN is not formatted = 0`,
+seguido de `No AppleVirtualPlatformXART content in EAN` y varios
+`eanWrite proposed (e00002bc)`. El kernel se detuvo durante
+`data-protection` con `M key derive-from-D failed` en
+`operations_xart.c:2569`. Es anterior a `select-boot-mode`.
+El registro del servicio no implica que EAN esté inicializado.
+
+El ensayo 59 enumeró primero el rol 2, registró un rechazo de cola DMA
+sin identificar la función y solo anunció dos regiones. No apareció
+`EAN Registration done` y la última tarea fue `select-boot-mode`.
+No se ha demostrado una relación causal con el orden de enumeración.
+
+En el ensayo 60 con el mismo firmware que 59, EAN volvió a registrarse.
+VirtIO AUX completó dos lecturas y una escritura sin errores. Tras cerrar
+QEMU, dos páginas de 4096 bytes de AUX tenían contenido distinto de cero
+(índices 2560 y 2564). Al arrancar otra vez sobre la misma capa se
+repitieron los contadores y el fallo de xART en `data-protection`.
+No se puede asociar la escritura completada con `eanWrite proposed`
+solo por los contadores. Quedan por comprobar el formato de la región
+EAN y el origen del rechazo intermitente de cola. Ninguna ejecución
+alcanzó `commit-boot-mode` ni permitió probar ADI.
 
 ## Comprobaciones pendientes
 

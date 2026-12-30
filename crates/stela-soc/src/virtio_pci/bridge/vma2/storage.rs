@@ -1,4 +1,4 @@
-//! Slot 1, VMApple root disk. VirtIO sectors always count 512 bytes.
+//! VMApple root (slot 1) and auxiliary (slot 2). Sectors count 512 bytes.
 use super::{BlockDevice, Box, Error, Function, Port, Result};
 use crate::virtio_pci::{Backend, read};
 
@@ -46,12 +46,13 @@ pub(super) struct Disk {
     config: [u8; 64],
     pending: bool,
     pub(super) io: [u64; 2],
+    pub(super) requests: [u64; 6],
     sectors: u64,
     device: Box<dyn BlockDevice>,
 }
 
 impl Disk {
-    pub fn new(mut device: Box<dyn BlockDevice>) -> Result<Self> {
+    pub fn new(mut device: Box<dyn BlockDevice>, role: Role) -> Result<Self> {
         let id = device.identity();
         if !matches!(id.block_size, 512 | 4096) || id.blocks == 0 {
             return Err(Error::Backend);
@@ -61,7 +62,10 @@ impl Disk {
             .checked_mul(u64::from(id.block_size / 512))
             .ok_or(Error::Backend)?;
         let size = id.block_size;
-        let (sectors, size) = geometry(&mut *device, sectors, size)?;
+        let (sectors, size) = match role {
+            Role::Root => geometry(&mut *device, sectors, size)?,
+            Role::Aux => (sectors, size),
+        };
         let mut function = Function::new(2)?;
         function.config[..4].copy_from_slice(&0x1a00106bu32.to_le_bytes());
         function.config[10..12].copy_from_slice(&[0x80, 1]);
@@ -72,13 +76,14 @@ impl Disk {
         let mut config = [0; 64];
         config[..8].copy_from_slice(&sectors.to_le_bytes());
         config[20..24].copy_from_slice(&size.to_le_bytes());
-        // VMApple root variant at max_secure_erase_sectors.
-        config[60] = 1;
+        // VMApple variant at max_secure_erase_sectors.
+        config[60..64].copy_from_slice(&(role as u32).to_le_bytes());
         Ok(Self {
             function,
             config,
             pending: false,
             io: [0; 2],
+            requests: [0; 6],
             sectors,
             device,
         })
@@ -112,7 +117,10 @@ impl Disk {
             return Ok(0);
         }
         self.io[0] += 1;
-        let result = self.function.service_dma(port, &mut Io(&mut *self.device, self.sectors));
+        let result = self.function.service_dma(
+            port,
+            &mut Io(&mut *self.device, self.sectors, &mut self.requests),
+        );
         if let Ok(count) = &result {
             self.io[1] += u64::from(*count);
         }
@@ -124,7 +132,34 @@ impl Disk {
     }
 }
 
-struct Io<'a>(&'a mut dyn BlockDevice, u64);
+#[derive(Clone, Copy)]
+pub(super) enum Role {
+    Root = 1,
+    Aux = 2,
+}
+
+struct Io<'a>(&'a mut dyn BlockDevice, u64, &'a mut [u64; 6]);
+
+// VMApple ordering barrier, see QEMU hw/vmapple/virtio-blk.c.
+const APPLE_BARRIER: u32 = 0x10000;
+
+#[test]
+fn vma2_barrier_requires_empty_payload_and_reports_errors() {
+    let mut disk = stela_drivers::block::RamDisk::new("aux", 8, 512);
+    let mut counts = [0; 6];
+    let mut io = Io(&mut disk, 8, &mut counts);
+    let mut header = [0; 17];
+    header[..4].copy_from_slice(&APPLE_BARRIER.to_le_bytes());
+    let mut status = [255];
+    io.exchange(&header[..16], &mut status).unwrap();
+    assert_eq!(status, [0]);
+    io.exchange(&header, &mut status).unwrap();
+    assert_eq!(status, [1]);
+    header[..4].copy_from_slice(&u32::MAX.to_le_bytes());
+    io.exchange(&header[..16], &mut status).unwrap();
+    assert_eq!(status, [2]);
+    assert_eq!(counts, [0, 0, 0, 2, 1, 2]);
+}
 
 #[test]
 fn nested_4k_gpt_limits_io_to_visible_disk() {
@@ -144,7 +179,7 @@ fn nested_4k_gpt_limits_io_to_visible_disk() {
     req[0..8].copy_from_slice(&1u64.to_le_bytes());
     req[8..16].copy_from_slice(&128u64.to_le_bytes());
     let mut status = [0];
-    Io(&mut disk, 128).exchange(&req, &mut status).unwrap();
+    Io(&mut disk, 128, &mut [0; 6]).exchange(&req, &mut status).unwrap();
     assert_eq!(status, [1]);
     assert_eq!(disk.bytes[128 * 512], 0);
     disk.bytes[15 * 4096 + 16] ^= 1;
@@ -172,12 +207,21 @@ impl Backend for Io<'_> {
             1 if data.is_empty() && fits && !id.read_only => u8::from(
                 self.0.write(lba, payload).is_err() || (flush && self.0.flush_cache().is_err()),
             ),
-            4 if data.is_empty() && payload.is_empty() => {
+            4 | APPLE_BARRIER if data.is_empty() && payload.is_empty() => {
                 u8::from(flush && self.0.flush_cache().is_err())
             }
-            0 | 1 | 4 => 1,
+            0 | 1 | 4 | APPLE_BARRIER => 1,
             _ => 2,
         };
+        let index = match op {
+            0 => 0,
+            1 => 1,
+            4 => 2,
+            APPLE_BARRIER => 3,
+            _ => 4,
+        };
+        self.2[index] += 1;
+        self.2[5] += u64::from(*status != 0);
         Ok(out.len())
     }
 }

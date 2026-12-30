@@ -2163,7 +2163,7 @@ fn place_devices(
         output::arguments(format_args!("VMA2 avp-ctrr prepared [{base:#x},{limit:#x})\n"));
         if let Some(aux) = placement.aux {
             let blocks = devices.install_bdif(aux).unwrap_or_else(|e| output::fatal(format_args!("BDIF {e:?}")));
-            output::arguments(format_args!("VMA2 BDIF AUX sectors={blocks} block=512\n"));
+            output::arguments(format_args!("VMA2 BDIF + VirtIO AUX role=2 sectors={blocks} block=512\n"));
         }
         output::arguments(format_args!("VMA2 GICv3 PSCI PL011 VirtIO root blocks={blocks} block={size}\n"));
         return Placed { devices, restore_usb: None, cacheless_memory: false };

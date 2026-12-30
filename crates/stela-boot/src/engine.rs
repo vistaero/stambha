@@ -1535,6 +1535,12 @@ fn finish<H: Host>(
         ));
         if let Some(counts) = machine.devices.with(|d| d.bdif_stats()) {
             output::arguments(format_args!("VMA2 BDIF probes/reads/writes/errors={counts:?}\n"));
+            let aux = machine.devices.with(|d| d.vma2_aux_io());
+            output::arguments(format_args!("VMA2 VirtIO AUX services/completions={aux:?}\n"));
+            let requests = machine.devices.with(|d| d.vma2_aux_requests());
+            output::arguments(format_args!(
+                "VMA2 VirtIO AUX read/write/flush/barrier/other/errors={requests:?}\n"
+            ));
         }
         if let Some(stats) = machine.devices.with(|d| d.vma2_config_stats()) {
             let probes = machine.devices.with(|d| d.vma2_msi_graphics_stats());
