@@ -1405,6 +1405,14 @@ pub(super) fn report_drained<H: Host>(
         host::rdtsc().wrapping_sub(started) < budget
     });
     let lines = drained.lines;
+    // The restore guest creates EP0 after DRIVER_OK. Only attach our local
+    // enumeration probe once restored has finished setting up USB.
+    #[cfg(feature = "vma2-restore")]
+    if lines.iter().any(|line| line.contains("waiting for host to trigger start of restore"))
+        && machine.devices.with(|devices| devices.vma2_enumerate_usb())
+    {
+        output::arguments(format_args!("VMA2 USB local enumeration started\n"));
+    }
     // Every step an install's log names, as the screen shows the last.
     if super::install_progress::active() {
         for step in lines.iter().filter_map(|line| installer_step(line)) {

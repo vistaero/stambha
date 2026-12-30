@@ -78,6 +78,15 @@ impl AppleDevices {
         Ok(delivered)
     }
 
+    pub fn vma2_enumerate_usb(&mut self) -> bool {
+        self.vma2.as_ref().and_then(|b| self.bus.device_mut::<Host>(b.pci))
+            .is_some_and(|pci| pci.enumerate_usb())
+    }
+
+    pub fn vma2_usb_progress(&self) -> Option<(&'static str, [u64; 3])> {
+        self.bus.device::<Host>(self.vma2.as_ref()?.pci)?.usb_progress()
+    }
+
     pub fn vma2_usb_queues(&self) -> Option<[[u64; 5]; 4]> {
         self.bus.device::<Host>(self.vma2.as_ref()?.pci)?.usb_queues()
     }
@@ -536,11 +545,78 @@ fn vma2_usb_banks_queues_and_completes_frames_only_on_host_demand() {
     assert_eq!(m.vma2_usb_transmit(&mut ram, a), Ok(None));
     m.vma2.as_ref().unwrap().pump(&mut m.bus, &mut ram, a).unwrap();
     assert_eq!(m.vma2_usb_queues().unwrap()[1], [4, 0, 0, 0, 1]);
+    // Enumerate on the two existing queues without resetting their cursors.
+    assert!(m.vma2_enumerate_usb());
+    assert!(!m.vma2_enumerate_usb());
+    let pump = |m: &mut AppleDevices, ram: &mut Ram, a: &mut Access<'_>| {
+        a.now += 24_000_000;
+        m.vma2.as_ref().unwrap().pump(&mut m.bus, ram, a).unwrap();
+    };
+    pump(&mut m, &mut ram, a);
+    assert_eq!(m.vma2_usb_progress().unwrap().0, "sending-reset");
+    ram.0[514] = 3;
+    ram.0[520] = 3;
+    pump(&mut m, &mut ram, a);
+    assert_eq!(&ram.0[1024..1030], &[0, 0, 0, 0, 0, 2]);
+    assert_eq!(m.vma2_usb_progress().unwrap().0, "waiting-reset");
+    ram.0[tx + 514] = 2;
+    ram.0[tx + 268] = 0;
+    ram.0[6000..6002].copy_from_slice(&[4, 16]);
+    pump(&mut m, &mut ram, a);
+    assert_eq!(m.vma2_usb_progress().unwrap().0, "sending-descriptor");
+    ram.0[514] = 4;
+    ram.0[522] = 3;
+    pump(&mut m, &mut ram, a);
+    assert_eq!(&ram.0[1030..1038], &[128, 6, 0, 1, 0, 0, 18, 0]);
+    assert_eq!(m.vma2_usb_progress().unwrap().0, "waiting-descriptor");
+    ram.0[tx + 514] = 3;
+    ram.0[tx + 264] = 20;
+    ram.0[6000..6004].copy_from_slice(&[1, 0, 18, 1]);
+    ram.0[6019] = 1;
+    pump(&mut m, &mut ram, a);
+    assert_eq!(m.vma2_usb_progress().unwrap().0, "reading-configuration");
+    ram.0[514] = 5;
+    pump(&mut m, &mut ram, a);
+    assert_eq!(&ram.0[1030..1038], &[128, 6, 0, 2, 0, 0, 0, 32]);
+    let configuration = [
+        1, 0, 9, 2, 32, 0, 1, 7, 0, 0x80, 50, 9, 4, 3, 0, 2, 0xff, 0xfe, 2, 0,
+        7, 5, 0x85, 2, 0, 2, 0, 7, 5, 9, 2, 0, 2, 0,
+    ];
+    ram.0[tx + 514] = 4;
+    ram.0[tx + 264] = configuration.len() as u8;
+    ram.0[6000..6000 + configuration.len()].copy_from_slice(&configuration);
+    pump(&mut m, &mut ram, a);
+    assert_eq!(m.vma2_usb_progress().unwrap().0, "selecting-mux");
+    ram.0[514] = 6;
+    pump(&mut m, &mut ram, a);
+    assert_eq!(&ram.0[1030..1038], &[0, 9, 7, 0, 0, 0, 0, 0]);
+    ram.0[tx + 514] = 5;
+    ram.0[tx + 264] = 2;
+    pump(&mut m, &mut ram, a);
+    assert_eq!(m.vma2_usb_progress().unwrap().0, "mux-configured");
+    // Make only one RX descriptor available at a time. The OUT version
+    // packet and IN poll must use the guest's advertised endpoint numbers.
+    ram.0[514] = 7;
+    pump(&mut m, &mut ram, a);
+    assert_eq!(&ram.0[1024..1030], &[20, 0, 0, 0, 9, 1]);
+    let version = ram.0[1030..1050].to_vec();
+    ram.0[514] = 8;
+    ram.0[tx + 514] = 6;
+    ram.0[6000..6002].copy_from_slice(&[1, 9]);
+    pump(&mut m, &mut ram, a);
+    assert_eq!(&ram.0[1024..1030], &[0, 0, 1, 0, 0x85, 1]);
+    ram.0[tx + 514] = 7;
+    ram.0[tx + 264] = 22;
+    ram.0[6000..6002].copy_from_slice(&[1, 0x85]);
+    ram.0[6002..6022].copy_from_slice(&version);
+    pump(&mut m, &mut ram, a);
+    assert_eq!(m.vma2_usb_progress().unwrap().0, "mux-active");
     assert!(m.bus.write(bar + 22, Half, 4, a).is_err());
     m.bus.write(bar + 20, Byte, 0, a).unwrap();
     assert_eq!(m.vma2_usb_stats(), Some([0, 0, 0, 0, 0, 1, 0, 1, 0, 0, 2, 1]));
     assert_eq!(m.vma2_usb_receive(&mut ram, a, &[9]), Err(Error::State));
     assert_eq!(m.vma2_usb_transmit(&mut ram, a), Err(Error::State));
+    assert_eq!(m.vma2_usb_progress().unwrap().0, "disconnected");
     assert_eq!(m.bus.read(bar + 18, Half, a), Ok(4));
     assert_eq!(m.bus.read(bar + 0x404, Word, a), Ok(0));
     for queue in 0..4 {

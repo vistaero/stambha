@@ -179,6 +179,14 @@ impl Host {
         self.usb.as_mut().ok_or(Error::State)?.transmit(port)
     }
 
+    pub(crate) fn enumerate_usb(&mut self) -> bool {
+        self.usb.as_mut().is_some_and(|usb| usb.enumerate())
+    }
+
+    pub(crate) fn usb_progress(&self) -> Option<(&'static str, [u64; 3])> {
+        Some(self.usb.as_ref()?.progress())
+    }
+
     pub(crate) fn usb_irq(&self) -> bool {
         self.usb.as_ref().is_some_and(|u| u.function.interrupt())
     }

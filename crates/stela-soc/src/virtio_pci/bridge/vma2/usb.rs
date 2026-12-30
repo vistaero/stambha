@@ -1,9 +1,35 @@
-//! Device-side USB transport, PCI 106b:1a01. There is no host cable yet.
+//! Device-side USB transport, PCI 106b:1a01. Local enumeration only.
 //! Keep posted buffers owned by the guest until a host event is available.
 use super::{Error, Function, Result};
 use crate::virtio_pci::{READY, word};
 
 const QUEUES: usize = 4;
+
+// Golden Gate 26B131 request header: LE data length, endpoint, operation.
+// EP0 carries the eight-byte setup packet immediately after the header.
+const RESET: &[u8] = &[0, 0, 0, 0, 0, 2];
+const DEVICE_DESCRIPTOR: &[u8] = &[8, 0, 0, 0, 0, 1, 0x80, 6, 0, 1, 0, 0, 18, 0];
+use crate::usb::host::{MuxEndpoints, mux_endpoints};
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+enum Enumeration {
+    #[default]
+    Disconnected,
+    Reset,
+    WaitReset,
+    Descriptor,
+    WaitDescriptor,
+    Config(u8),
+    WaitConfig(u8),
+    Select,
+    WaitSelect,
+    NoMux,
+    Complete,
+    Reply,
+    ProtocolError,
+    Unexpected,
+    Failed,
+}
 
 pub(super) struct Usb {
     pub function: Function,
@@ -21,6 +47,31 @@ pub(super) struct Usb {
     tx_consumed: u16,
     pub queues: [[u64; 5]; QUEUES],
     pub first_error: Option<(usize, Error)>,
+    enumeration: Enumeration,
+    response: [u64; 3],
+    configurations: u8,
+    mux: Option<MuxEndpoints>,
+    probe: Option<alloc::boxed::Box<Probe>>,
+}
+
+struct Probe {
+    session: crate::usb::session::Session,
+    pending: Option<alloc::vec::Vec<u8>>,
+    reading: bool,
+    writing: bool,
+    replied: bool,
+}
+
+impl Probe {
+    fn new() -> Self {
+        Self {
+            session: crate::usb::session::Session::new(),
+            pending: None,
+            reading: false,
+            writing: false,
+            replied: false,
+        }
+    }
 }
 
 impl Usb {
@@ -49,7 +100,166 @@ impl Usb {
             tx_consumed: 0,
             queues: [[0; 5]; QUEUES],
             first_error: None,
+            enumeration: Enumeration::Disconnected,
+            response: [0; 3],
+            configurations: 0,
+            mux: None,
+            probe: None,
         })
+    }
+
+    pub fn enumerate(&mut self) -> bool {
+        if self.enumeration != Enumeration::Disconnected || self.function.common[20] != READY {
+            return false;
+        }
+        self.enumeration = Enumeration::Reset;
+        self.next_poll = 0;
+        true
+    }
+
+    pub fn progress(&self) -> (&'static str, [u64; 3]) {
+        use Enumeration::*;
+        let state = match self.enumeration {
+            Disconnected => "disconnected",
+            Reset => "sending-reset",
+            WaitReset => "waiting-reset",
+            Descriptor => "sending-descriptor",
+            WaitDescriptor => "waiting-descriptor",
+            Config(_) => "reading-configuration",
+            WaitConfig(_) => "waiting-configuration",
+            Select => "selecting-mux",
+            WaitSelect => "waiting-select",
+            NoMux => "no-mux",
+            Complete if self.probe.as_ref().is_some_and(|p|
+                p.session.mux_state() == crate::usb::mux::State::Active) => "mux-active",
+            Complete => "mux-configured",
+            Reply => "query-type-reply",
+            ProtocolError => "mux-protocol-error",
+            Unexpected => "unexpected-response",
+            Failed => "dma-error",
+        };
+        (state, self.response)
+    }
+
+    fn advance(&mut self, port: &mut stela_contracts::dma::Port<'_, '_>) -> Result<()> {
+        use Enumeration::*;
+        match self.enumeration {
+            Reset | Descriptor => {
+                let reset = self.enumeration == Reset;
+                let frame = if reset { RESET } else { DEVICE_DESCRIPTOR };
+                if self.receive(port, frame)? {
+                    self.enumeration = if reset { WaitReset } else { WaitDescriptor };
+                }
+            }
+            Config(index) => {
+                // Ask for up to 8 KiB. USB permits a short descriptor reply.
+                let request = [8, 0, 0, 0, 0, 1, 0x80, 6, index, 2, 0, 0, 0, 32];
+                if self.receive(port, &request)? {
+                    self.enumeration = WaitConfig(index);
+                }
+            }
+            Select => {
+                let value = self.mux.ok_or(Error::State)?.configuration;
+                let request = [8, 0, 0, 0, 0, 1, 0, 9, value, 0, 0, 0, 0, 0];
+                if self.receive(port, &request)? {
+                    self.enumeration = WaitSelect;
+                }
+            }
+            WaitReset | WaitDescriptor | WaitConfig(_) | WaitSelect => {
+                if let Some(frame) = self.transmit(port)? {
+                    self.response = [frame.len() as u64, u64::from(frame[0]),
+                        frame.get(1).copied().map_or(256, u64::from)];
+                    self.enumeration = match (self.enumeration, frame.as_slice()) {
+                        (WaitReset, [4, 16]) => Descriptor,
+                        (WaitDescriptor, [1, 0, 18, 1, rest @ ..]) if rest.len() == 16
+                            && (1..=8).contains(&rest[15]) => {
+                            self.configurations = rest[15];
+                            Config(0)
+                        }
+                        (WaitConfig(index), [1, 0, bytes @ ..]) if bytes.len() <= 8192 => {
+                            match mux_endpoints(bytes) {
+                                Ok(Some(endpoints)) => {
+                                    self.mux = Some(endpoints);
+                                    Select
+                                }
+                                Ok(None) if index + 1 < self.configurations => Config(index + 1),
+                                Ok(None) => NoMux,
+                                Err(_) => Unexpected,
+                            }
+                        }
+                        (WaitSelect, [1, 0]) => {
+                            let mut probe = alloc::boxed::Box::new(Probe::new());
+                            probe.session.query_type().map_err(|_| Error::State)?;
+                            self.probe = Some(probe);
+                            Complete
+                        }
+                        _ => Unexpected,
+                    };
+                }
+            }
+            Complete => {
+                let mut probe = self.probe.take().ok_or(Error::State)?;
+                let result = self.bulk(port, &mut probe);
+                self.probe = Some(probe);
+                result?;
+            }
+            _ => {}
+        }
+        Ok(())
+    }
+
+    fn bulk(&mut self, port: &mut stela_contracts::dma::Port<'_, '_>, probe: &mut Probe) -> Result<()> {
+        let ep = self.mux.ok_or(Error::State)?;
+        let reply = self.transmit(port)?;
+        let mut input = None;
+        if let Some(frame) = reply.as_deref() {
+            self.response = [frame.len() as u64, u64::from(frame[0]),
+                frame.get(1).copied().map_or(256, u64::from)];
+            match frame {
+                [1, endpoint, data @ ..] if *endpoint == ep.input && probe.reading => {
+                    probe.reading = false;
+                    input = Some(data);
+                }
+                [1, endpoint] if *endpoint == ep.output && probe.writing => probe.writing = false,
+                _ => {
+                    self.enumeration = Enumeration::Unexpected;
+                    return Ok(());
+                }
+            }
+        }
+        if !probe.replied {
+            let Ok(done) = probe.session.advance_virtual_probe(input) else {
+                self.enumeration = Enumeration::ProtocolError;
+                return Ok(());
+            };
+            probe.replied = done;
+        }
+        if !probe.writing {
+            if probe.pending.is_none() {
+                probe.pending = probe.session.virtual_packet().map(|packet| {
+                    let mut frame = alloc::vec::Vec::with_capacity(6 + packet.len());
+                    frame.extend_from_slice(&(packet.len() as u32).to_le_bytes());
+                    frame.extend_from_slice(&[ep.output, 1]);
+                    frame.extend_from_slice(&packet);
+                    frame
+                });
+            }
+            if let Some(frame) = &probe.pending {
+                if self.receive(port, frame)? {
+                    probe.pending = None;
+                    probe.writing = true;
+                }
+            } else if probe.replied {
+                self.enumeration = Enumeration::Reply;
+                return Ok(());
+            }
+        }
+        if !probe.reading && !probe.replied {
+            let mut request = [0, 0, 0, 0, ep.input, 1];
+            request[..4].copy_from_slice(&(crate::usb::mux::MAX_FRAME as u32).to_le_bytes());
+            probe.reading = self.receive(port, &request)?;
+        }
+        Ok(())
     }
 
     // Drivers can post buffers before DRIVER_OK without ringing a doorbell.
@@ -60,6 +270,13 @@ impl Usb {
             return;
         }
         self.next_poll = port.access.now.saturating_add(24_000_000);
+        if let Err(error) = self.advance(port) {
+            let tx = matches!(self.enumeration, Enumeration::WaitReset | Enumeration::WaitDescriptor
+                | Enumeration::WaitConfig(_) | Enumeration::WaitSelect);
+            self.first_error.get_or_insert((usize::from(tx), error));
+            self.enumeration = Enumeration::Failed;
+        }
+        let f = &self.function;
         for (index, (bank, stats)) in self.banks.iter().zip(&mut self.queues).enumerate() {
             if word(bank, 4) != 1 {
                 continue;
@@ -85,7 +302,9 @@ impl Usb {
         frame: &[u8],
     ) -> Result<bool> {
         let delivered = self.function.receive_frame(port, &self.banks[0], frame)?;
-        self.next_poll = 0;
+        if delivered {
+            self.next_poll = 0;
+        }
         Ok(delivered)
     }
 
@@ -94,7 +313,9 @@ impl Usb {
         port: &mut stela_contracts::dma::Port<'_, '_>,
     ) -> Result<Option<alloc::vec::Vec<u8>>> {
         let frame = self.function.transmit_frame(port, &self.banks[1], &mut self.tx_consumed)?;
-        self.next_poll = 0;
+        if frame.is_some() {
+            self.next_poll = 0;
+        }
         Ok(frame)
     }
 
@@ -177,6 +398,11 @@ impl Usb {
             if (off, size, value) == (20, 1, 0) {
                 self.selected = 0;
                 self.tx_consumed = 0;
+                self.enumeration = Enumeration::Disconnected;
+                self.response = [0; 3];
+                self.configurations = 0;
+                self.mux = None;
+                self.probe = None;
                 f.common[18] = QUEUES as u8;
                 self.control.fill(0);
                 for bank in &mut self.banks {
