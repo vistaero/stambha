@@ -16,6 +16,17 @@ use stela_contracts::refuse;
 use stela_formats::payload::ReadAt;
 pub const PORT: u16 = 62078;
 pub const PROTOCOL: u64 = 15;
+
+/// Shared by the read-only VMApple probe and the restore session.
+pub fn validate_query_type(m: &Value) -> Result<()> {
+    if m.required("Type")?.string()? != "com.apple.mobile.restored"
+        || m.required("RestoreProtocolVersion")?.uint()? != PROTOCOL
+        || m.required("Result")?.string()? != "Success"
+    {
+        return Err(Error::Invalid("unsupported restore service/protocol"));
+    }
+    Ok(())
+}
 const MAX_JOBS: usize = 16;
 const MAX_LEDGER_BYTES: usize = 16 * 1024 * 1024;
 const FILE_CHUNK: usize = 8192;
@@ -275,12 +286,7 @@ impl Session {
         self.ledger.push(m.clone());
         self.ledger_bytes += size;
         if self.phase == Phase::QueryType {
-            if m.required("Type")?.string()? != "com.apple.mobile.restored"
-                || m.required("RestoreProtocolVersion")?.uint()? != PROTOCOL
-                || m.required("Result")?.string()? != "Success"
-            {
-                return Err(Error::Invalid("unsupported restore service/protocol"));
-            }
+            validate_query_type(&m)?;
             self.phase = Phase::Ready;
             return Ok(Action::None);
         }

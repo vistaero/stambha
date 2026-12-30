@@ -83,6 +83,10 @@ impl AppleDevices {
             .is_some_and(|pci| pci.enumerate_usb())
     }
 
+    pub fn take_vma2_query_reply(&mut self) -> Option<alloc::vec::Vec<u8>> {
+        self.bus.device_mut::<Host>(self.vma2.as_ref()?.pci)?.take_usb_query_reply()
+    }
+
     pub fn vma2_usb_progress(&self) -> Option<(&'static str, [u64; 3])> {
         self.bus.device::<Host>(self.vma2.as_ref()?.pci)?.usb_progress()
     }

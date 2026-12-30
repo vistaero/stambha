@@ -183,6 +183,10 @@ impl Host {
         self.usb.as_mut().is_some_and(|usb| usb.enumerate())
     }
 
+    pub(crate) fn take_usb_query_reply(&mut self) -> Option<alloc::vec::Vec<u8>> {
+        self.usb.as_mut()?.take_query_reply()
+    }
+
     pub(crate) fn usb_progress(&self) -> Option<(&'static str, [u64; 3])> {
         Some(self.usb.as_ref()?.progress())
     }

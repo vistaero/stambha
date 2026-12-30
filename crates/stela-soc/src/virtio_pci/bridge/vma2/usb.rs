@@ -117,6 +117,18 @@ impl Usb {
         true
     }
 
+    pub fn take_query_reply(&mut self) -> Option<alloc::vec::Vec<u8>> {
+        let probe = self.probe.as_mut()?;
+        if probe.replied {
+            while let Some(log) = probe.session.take_log() {
+                if let crate::usb::session::Log::QueryTypeReply(bytes) = log {
+                    return Some(bytes);
+                }
+            }
+        }
+        None
+    }
+
     pub fn progress(&self) -> (&'static str, [u64; 3]) {
         use Enumeration::*;
         let state = match self.enumeration {

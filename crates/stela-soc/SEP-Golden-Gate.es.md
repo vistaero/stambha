@@ -1514,6 +1514,25 @@ La consulta termina antes de StartRestore y create_protected_filesystems.
 La variante Customer Erase Install requiere un destino desechable separado
 de la instalación del usuario, con su propio AUX.
 
+### Ensayo 92, validación de QueryType
+
+El informe final decodifica la respuesta con límites de tamaño, profundidad
+y número de nodos. El mismo validador de la sesión de restauración exige
+Type com.apple.mobile.restored, RestoreProtocolVersion 15 y Result Success.
+Golden Gate devolvió 236 bytes y cumplió los tres requisitos. El informe
+solo imprime longitud y estado. Los valores [2, 1, 1] de la línea de fase
+corresponden a la última transferencia USB, no al tamaño del plist.
+
+Esta comprobación consume la respuesta al final del ensayo. Para continuar
+con HardwareInfo hay que mantener el canal abierto y procesar la respuesta
+durante la ejecución. El controlador de restauración actual usa otra ruta
+y la configuración rechaza combinar restore_source con vma2_aux.
+
+El arranque normal del ensayo 92 completó 2254/2254 operaciones del disco
+y 30/30 de AUX. AppleVPKeyStore guardó d:0 y m:0. Durante select-boot-mode
+se repitió el fallo al derivar M de D. La ausencia del manifiesto de
+política local también aparece en el registro, sin demostrar causalidad.
+
 ## Comprobaciones pendientes
 
 1. Probar la desencapsulación y el ciclo de vida de un elemento temporal del llavero desde macOS.

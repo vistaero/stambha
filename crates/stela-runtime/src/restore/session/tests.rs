@@ -5,6 +5,22 @@ use super::super::{
 };
 use super::*;
 use stela_contracts::refuse;
+
+#[test]
+fn query_type_requires_service_protocol_and_success() {
+    let response = |service: &str, version: u64, result: &str| Value::dict([
+        ("Type", Value::from(service)),
+        ("RestoreProtocolVersion", Value::Integer(version)),
+        ("Result", Value::from(result)),
+    ]);
+    let restored = "com.apple.mobile.restored";
+    assert!(validate_query_type(&response(restored, 15, "Success")).is_ok());
+    assert!(validate_query_type(&response("other", 15, "Success")).is_err());
+    assert!(validate_query_type(&response(restored, 14, "Success")).is_err());
+    assert!(validate_query_type(&response(restored, 15, "Failure")).is_err());
+    assert!(validate_query_type(&Value::dict([])).is_err());
+}
+
 fn ready() -> (
     Session,
     Answers<stela_formats::payload::test_support::Memory>,
