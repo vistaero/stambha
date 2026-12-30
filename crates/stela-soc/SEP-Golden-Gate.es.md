@@ -1472,6 +1472,24 @@ el de Golden Gate. En recuperación, el ensayo 85 esperó la petición
 del host sin ejecutar una instalación. No se ha comparado el arranque
 con y sin una política válida para la misma VM.
 
+### Solapamiento USB en los ensayos de política
+
+En recuperación (85, cola 0) y en arranque normal (86, cola 1) el
+controlador situó los anillos disponible y usado a 1024 y 1040 bytes
+de los descriptores. Las 64 entradas requerían 132 bytes para el
+anillo disponible. Se limita la oferta de cada cola USB a cuatro
+entradas para que ocupe 12 bytes. La prueba de placa reproduce los
+16 bytes de separación y comprueba el rechazo de tamaños superiores.
+
+En el ensayo 87 con 8 GiB y la misma capa en ambos arranques, las
+dos colas activas aceptaron cuatro entradas y la primera conservó
+cuatro búferes pendientes. No se registraron errores de sondeo.
+Recuperación completó 435 operaciones raíz y 16 AUX, y esperó al host.
+El arranque normal completó 2256 y 30 respectivamente. Ambos árboles
+carecían de filas en boot-object-manifests y asmb. AppleVPKeyStore
+guardó 581 bytes con d:0 y m:0 durante el arranque normal, que acabó
+en operations_xart.c:2569. La mejora del transporte no resolvió ese fallo.
+
 ## Comprobaciones pendientes
 
 1. Probar la desencapsulación y el ciclo de vida de un elemento temporal del llavero desde macOS.

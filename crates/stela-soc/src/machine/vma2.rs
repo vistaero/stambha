@@ -426,8 +426,10 @@ fn vma2_usb_banks_queues_and_completes_frames_only_on_host_demand() {
     for queue in [0, 1] {
         m.bus.write(bar + 22, Half, queue, a).unwrap();
         assert_eq!(m.bus.read(bar + 28, Half, a), Ok(0));
-        m.bus.write(bar + 24, Half, 8, a).unwrap();
-        for (off, addr) in [(32, 256), (40, 512), (48, 768)] {
+        assert_eq!(m.bus.read(bar + 24, Half, a), Ok(4));
+        assert!(m.bus.write(bar + 24, Half, 8, a).is_err());
+        m.bus.write(bar + 24, Half, 4, a).unwrap();
+        for (off, addr) in [(32, 256), (40, 512), (48, 528)] {
             m.bus.write(bar + off, Double, addr + 4096 * queue, a).unwrap();
         }
         m.bus.write(bar + 28, Half, 1, a).unwrap();
@@ -451,7 +453,7 @@ fn vma2_usb_banks_queues_and_completes_frames_only_on_host_demand() {
     ram.0[316] = 2;
     let before = ram.0;
     board.pump(&mut m.bus, &mut ram, a).unwrap();
-    assert_eq!(m.vma2_usb_queues(), Some([[8, 1, 64, 2, 0], [8, 0, 0, 0, 0], [0; 5], [0; 5]]));
+    assert_eq!(m.vma2_usb_queues(), Some([[4, 1, 64, 2, 0], [4, 0, 0, 0, 0], [0; 5], [0; 5]]));
     assert_eq!(ram.0, before);
     ram.0[4096 + 514] = 9; // producer overrun
     m.bus.write(slot + 4, Half, 2, a).unwrap();
@@ -461,12 +463,12 @@ fn vma2_usb_banks_queues_and_completes_frames_only_on_host_demand() {
     m.bus.write(slot + 4, Half, 6, a).unwrap();
     board.pump(&mut m.bus, &mut ram, a).unwrap();
     assert_eq!(m.vma2_usb_queues().unwrap()[1][4], 1);
-    assert_eq!(m.vma2_usb_error(), Some((1, crate::virtio_pci::Error::QueueOverrun(9, 8))));
+    assert_eq!(m.vma2_usb_error(), Some((1, crate::virtio_pci::Error::QueueOverrun(9, 4))));
     ram.0[4096 + 514] = 1;
     ram.0[4096 + 264] = 32;
     m.bus.write(bar + 256, Half, 1, a).unwrap();
     board.pump(&mut m.bus, &mut ram, a).unwrap();
-    assert_eq!(m.vma2_usb_queues().unwrap()[1], [8, 1, 32, 0, 1]);
+    assert_eq!(m.vma2_usb_queues().unwrap()[1], [4, 1, 32, 0, 1]);
     assert_eq!(m.vma2_usb_stats(), Some([15, 1, 1, 0, 0, 1, 0, 1, 0, 0, 2, 1]));
     assert_eq!(m.bus.read(bar + 512, Byte, a), Ok(0));
     // Keep an unrelated queue selected while a host frame arrives on RX.
@@ -481,7 +483,7 @@ fn vma2_usb_banks_queues_and_completes_frames_only_on_host_demand() {
     ram.0[316] = 1;
     assert_eq!(m.vma2_usb_receive(&mut ram, a, &[7]), Err(Error::DescriptorFlags(1)));
     ram.0[316] = 2;
-    ram.0[304..312].copy_from_slice(&768u64.to_le_bytes());
+    ram.0[304..312].copy_from_slice(&528u64.to_le_bytes());
     assert_eq!(m.vma2_usb_receive(&mut ram, a, &[7]), Err(Error::BufferOverlap));
     ram.0[304..312].copy_from_slice(&8191u64.to_le_bytes());
     assert_eq!(m.vma2_usb_receive(&mut ram, a, &[7, 8]), Err(Error::Dma));
@@ -489,7 +491,7 @@ fn vma2_usb_banks_queues_and_completes_frames_only_on_host_demand() {
     assert_eq!(ram.0, unchanged);
     assert_eq!(m.vma2_usb_receive(&mut ram, a, &[7, 8]), Ok(true));
     assert_eq!(&ram.0[1024..1027], &[7, 8, 0]);
-    assert_eq!(&ram.0[770..780], &[1, 0, 3, 0, 0, 0, 2, 0, 0, 0]);
+    assert_eq!(&ram.0[530..540], &[1, 0, 3, 0, 0, 0, 2, 0, 0, 0]);
     assert_eq!(m.bus.read(bar + 512, Byte, a), Ok(1));
     assert_eq!(m.vma2_usb_receive(&mut ram, a, &[9]), Ok(false));
     assert_eq!(m.bus.read(bar + 22, Half, a), Ok(3));
@@ -497,11 +499,11 @@ fn vma2_usb_banks_queues_and_completes_frames_only_on_host_demand() {
     ram.0[514] = 2;
     ram.0[518] = 3;
     assert_eq!(m.vma2_usb_receive(&mut ram, a, &[9]), Ok(true));
-    assert_eq!(ram.0[770], 2);
+    assert_eq!(ram.0[530], 2);
     assert_eq!(ram.0[1024], 9);
     assert_eq!(m.bus.read(bar + 512, Byte, a), Ok(0));
     m.vma2.as_ref().unwrap().pump(&mut m.bus, &mut ram, a).unwrap();
-    assert_eq!(m.vma2_usb_queues().unwrap()[0], [8, 0, 0, 0, 0]);
+    assert_eq!(m.vma2_usb_queues().unwrap()[0], [4, 0, 0, 0, 0]);
     // TX is independent of the two RX completions above. No second kick
     // should be necessary to pull the already pending chain.
     let tx = 4096;
@@ -526,14 +528,14 @@ fn vma2_usb_banks_queues_and_completes_frames_only_on_host_demand() {
     ram.0[tx + 272..tx + 280].copy_from_slice(&8191u64.to_le_bytes());
     assert_eq!(m.vma2_usb_transmit(&mut ram, a), Err(Error::Dma));
     ram.0[tx + 272..tx + 280].copy_from_slice(&6100u64.to_le_bytes());
-    assert_eq!(ram.0[tx + 770], 0);
+    assert_eq!(ram.0[tx + 530], 0);
     assert_eq!(m.bus.read(bar + 512, Byte, a), Ok(0));
     assert_eq!(m.vma2_usb_transmit(&mut ram, a), Ok(Some(vec![1, 2, 3, 4, 5])));
-    assert_eq!(&ram.0[tx + 770..tx + 780], &[1, 0, 0, 0, 0, 0, 0, 0, 0, 0]);
+    assert_eq!(&ram.0[tx + 530..tx + 540], &[1, 0, 0, 0, 0, 0, 0, 0, 0, 0]);
     assert_eq!(m.bus.read(bar + 512, Byte, a), Ok(1));
     assert_eq!(m.vma2_usb_transmit(&mut ram, a), Ok(None));
     m.vma2.as_ref().unwrap().pump(&mut m.bus, &mut ram, a).unwrap();
-    assert_eq!(m.vma2_usb_queues().unwrap()[1], [8, 0, 0, 0, 1]);
+    assert_eq!(m.vma2_usb_queues().unwrap()[1], [4, 0, 0, 0, 1]);
     assert!(m.bus.write(bar + 22, Half, 4, a).is_err());
     m.bus.write(bar + 20, Byte, 0, a).unwrap();
     assert_eq!(m.vma2_usb_stats(), Some([0, 0, 0, 0, 0, 1, 0, 1, 0, 0, 2, 1]));

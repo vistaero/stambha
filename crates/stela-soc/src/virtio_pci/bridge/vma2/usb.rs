@@ -25,7 +25,9 @@ pub(super) struct Usb {
 
 impl Usb {
     pub fn new() -> Result<Self> {
-        let mut function = Function::new(1)?;
+        // Golden Gate can place used just 16 bytes after avail. Four entries
+        // fit in 12 bytes and cover all four observed receive buffers.
+        let mut function = Function::with_queue_limit(1, 4)?;
         function.config[..4].copy_from_slice(&0x1a01106bu32.to_le_bytes());
         function.config[9..12].copy_from_slice(&[0xfe, 3, 12]);
         function.config[0x65] = 0x74;
