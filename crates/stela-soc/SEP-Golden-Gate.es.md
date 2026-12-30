@@ -1107,6 +1107,48 @@ evidencia suficiente para atribuir la espera a las cookies de Preboot
 o al aviso de almacenamiento borrable. El perfil VMA2 de diagnóstico
 continúa sin escritorio y no se probó ADIProvisioningEnd.
 
+### Espera durante `select-boot-mode` en Golden Gate
+
+En el control J473DEV (201) también aparecen el aviso de cookie y los
+cuatro mensajes de almacenamiento borrable. Entre `select-boot-mode` y
+`commit-boot-mode` pasan 31,5 ms. En VMA2 (52, 56 y 57) se repiten dos
+pilas suspendidas. Para identificarlas desde la raíz del repositorio,
+usar la imagen de arranque sin desplazamiento que generó el registro.
+
+```powershell
+python crates/stela-soc/vma2_waits.py target/vma2-boot51.bin target/vma2-v57/serial.log
+```
+
+La herramienta muestra los símbolos precedentes cercanos en tres
+módulos del fileset. Son aproximaciones y omiten marcos intermedios.
+El número de muestra agrupa las esperas simultáneas. La edad mide
+la suspensión de cada hilo, no la duración de la tarea de launchd.
+
+* APFS pasa de `_load_wrapping_key` a `_wrapping_key_get`. AppleVPKeyStore
+  llega a `__ipc_unwrap_media_key_v1` y `local_deliver_msg`.
+* Otro hilo de AppleVPKeyStore pasa por `_xart_blob_read_uuid`,
+  `_xart_locker_get_size` y `_xart_locker_call`. AppleVirtualPlatformXART
+  llega a `load` y `ean`. Esta espera empieza unos seis segundos antes.
+
+En la quinta muestra del ensayo 57 las edades fueron 290 y 296 s,
+respectivamente. Tras más de cinco minutos seguían registradas 2258
+lecturas del anfitrión y launchd no había anunciado `commit-boot-mode`.
+
+El volumen APFS xART ya se montó. El controlador de plataforma también
+busca el servicio AppleNVMeEAN, incluido en AppleVirtIOStorage junto a
+AppleVirtIOUtilStorageDevice. El registro solo muestra `fDeviceRole 1`.
+El puente de Stambha ofrece una función de almacenamiento en el slot 1
+y reserva AUX para BDIF. En QEMU el [tipo de disco VMApple](https://github.com/qemu/qemu/blob/master/hw/vmapple/virtio-blk.c)
+ocupa el campo `max_secure_erase_sectors`. La [enumeración](https://github.com/qemu/qemu/blob/master/qapi/virtio.json)
+asigna 1 a raíz y 2 a AUX.
+
+La prueba discriminante es presentar la misma partición AUX de 32 MiB
+por BDIF y por una segunda función VirtIO con rol 2, cola e interrupción
+propias. Mantener el límite del disco raíz y una única vista coherente
+de AUX. Verificar por separado el segundo rol, el registro de EAN, el
+fin de ambas esperas y `commit-boot-mode`. La coincidencia de las pilas
+no demuestra que el segundo disco baste ni vincula esta espera con ADI.
+
 ## Comprobaciones pendientes
 
 1. Probar la desencapsulación y el ciclo de vida de un elemento temporal del llavero desde macOS.
