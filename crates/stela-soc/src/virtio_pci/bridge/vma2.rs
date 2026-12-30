@@ -171,6 +171,10 @@ impl Host {
         self.usb.as_ref()?.first_error
     }
 
+    pub(crate) fn usb_receive(&mut self, port: &mut Port<'_, '_>, frame: &[u8]) -> Result<bool> {
+        self.usb.as_mut().ok_or(Error::State)?.receive(port, frame)
+    }
+
     pub(crate) fn usb_irq(&self) -> bool {
         self.usb.as_ref().is_some_and(|u| u.function.interrupt())
     }

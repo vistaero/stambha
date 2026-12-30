@@ -1388,6 +1388,25 @@ reprodujo el fallo USB. La segunda vez AppleVPKeyStore recuperó
 en operations_xart.c:2569. Ni la causa del fallo intermitente USB
 ni su relación con el aprovisionamiento están demostradas.
 
+### Recepción DMA de una trama del host
+
+Los ensayos 80 y 81 con firmware 79 no reprodujeron el rechazo USB
+en dos arranques directos, recuperación y un arranque tras recuperación.
+En el ensayo 82, `vma2_usb_receive` permite al transporte entregar una
+trama ya formada al primer descriptor de escritura independiente de
+la cola 0. Comprueba los permisos PCI y los destinos DMA mediante CTRR,
+publica el tamaño y el índice usado y respeta NO_INTERRUPT. Devuelve
+false si no hay búfer disponible. La prueba de placa usa datos sintéticos
+y verifica que los errores de validación no avanzan la cola.
+
+El arranque con 8 GiB y EAN nuevo completó 2256 solicitudes raíz y
+38 AUX. Sin un emisor del host, permanecieron publicadas las cuatro
+cadenas de recepción. No se inyectaron tramas en la VM. Falta determinar
+el protocolo de los mensajes y conectar el emisor. BootPolicy indicó
+que no recibió el manifiesto de política local. AppleVPKeyStore informó
+de ausencia de la clave D y se repitió el pánico de derivación de M.
+No se ha establecido causalidad entre estos avisos.
+
 ## Comprobaciones pendientes
 
 1. Probar la desencapsulación y el ciclo de vida de un elemento temporal del llavero desde macOS.

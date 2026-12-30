@@ -40,6 +40,25 @@ impl AppleDevices {
             .attach_usb().map_err(|_| MapError::InvalidSharedView)
     }
 
+    /// Deliver one complete controller frame supplied by a host transport.
+    /// False means the host must retain it until the guest posts a buffer.
+    pub fn vma2_usb_receive(
+        &mut self,
+        memory: &mut dyn Memory,
+        access: &mut Access<'_>,
+        frame: &[u8],
+    ) -> Result<bool, crate::virtio_pci::Error> {
+        use crate::virtio_pci::Error;
+        let board = self.vma2.as_ref().ok_or(Error::State)?;
+        let mut guard = ctrr::DmaGuard(board.lock(&self.bus));
+        let mut port = Port { memory, iommu: &mut guard, stream: 0, access };
+        let (pci, gic) = self.bus.pair_mut::<Host, Gic>(board.pci, board.gic)
+            .ok_or(Error::State)?;
+        let delivered = pci.usb_receive(&mut port, frame)?;
+        gic.line(pci.intx().0 as usize + 3, pci.usb_irq());
+        Ok(delivered)
+    }
+
     pub fn vma2_usb_queues(&self) -> Option<[[u64; 5]; 4]> {
         self.bus.device::<Host>(self.vma2.as_ref()?.pci)?.usb_queues()
     }
@@ -360,7 +379,7 @@ fn test_board() -> AppleDevices {
 }
 
 #[test]
-fn vma2_usb_banks_queues_and_does_not_complete_disconnected_requests() {
+fn vma2_usb_banks_queues_and_completes_rx_only_for_host_frames() {
     use stela_contracts::bus::Width::*;
     let mut m = test_board();
     let map = Platform::GOLDEN_GATE;
@@ -431,9 +450,43 @@ fn vma2_usb_banks_queues_and_does_not_complete_disconnected_requests() {
     assert_eq!(m.vma2_usb_queues().unwrap()[1], [8, 1, 32, 0, 1]);
     assert_eq!(m.vma2_usb_stats(), Some([15, 1, 1, 0, 0, 1, 0, 1, 0, 0, 2, 1]));
     assert_eq!(m.bus.read(bar + 512, Byte, a), Ok(0));
+    // Keep an unrelated queue selected while a host frame arrives on RX.
+    use crate::virtio_pci::Error;
+    m.bus.write(bar + 22, Half, 3, a).unwrap();
+    let unchanged = ram.0;
+    assert_eq!(m.vma2_usb_receive(&mut ram, a, &[0; 65]), Err(Error::TransferSize(65)));
+    m.bus.write(slot + 4, Half, 2, a).unwrap();
+    assert_eq!(m.vma2_usb_receive(&mut ram, a, &[7]), Err(Error::State));
+    m.bus.write(slot + 4, Half, 6, a).unwrap();
+    assert_eq!(ram.0, unchanged);
+    ram.0[316] = 1;
+    assert_eq!(m.vma2_usb_receive(&mut ram, a, &[7]), Err(Error::DescriptorFlags(1)));
+    ram.0[316] = 2;
+    ram.0[304..312].copy_from_slice(&768u64.to_le_bytes());
+    assert_eq!(m.vma2_usb_receive(&mut ram, a, &[7]), Err(Error::BufferOverlap));
+    ram.0[304..312].copy_from_slice(&8191u64.to_le_bytes());
+    assert_eq!(m.vma2_usb_receive(&mut ram, a, &[7, 8]), Err(Error::Dma));
+    ram.0[304..312].copy_from_slice(&1024u64.to_le_bytes());
+    assert_eq!(ram.0, unchanged);
+    assert_eq!(m.vma2_usb_receive(&mut ram, a, &[7, 8]), Ok(true));
+    assert_eq!(&ram.0[1024..1027], &[7, 8, 0]);
+    assert_eq!(&ram.0[770..780], &[1, 0, 3, 0, 0, 0, 2, 0, 0, 0]);
+    assert_eq!(m.bus.read(bar + 512, Byte, a), Ok(1));
+    assert_eq!(m.vma2_usb_receive(&mut ram, a, &[9]), Ok(false));
+    assert_eq!(m.bus.read(bar + 22, Half, a), Ok(3));
+    ram.0[512] = 1; // NO_INTERRUPT
+    ram.0[514] = 2;
+    ram.0[518] = 3;
+    assert_eq!(m.vma2_usb_receive(&mut ram, a, &[9]), Ok(true));
+    assert_eq!(ram.0[770], 2);
+    assert_eq!(ram.0[1024], 9);
+    assert_eq!(m.bus.read(bar + 512, Byte, a), Ok(0));
+    m.vma2.as_ref().unwrap().pump(&mut m.bus, &mut ram, a).unwrap();
+    assert_eq!(m.vma2_usb_queues().unwrap()[0], [8, 0, 0, 0, 0]);
     assert!(m.bus.write(bar + 22, Half, 4, a).is_err());
     m.bus.write(bar + 20, Byte, 0, a).unwrap();
     assert_eq!(m.vma2_usb_stats(), Some([0, 0, 0, 0, 0, 1, 0, 1, 0, 0, 2, 1]));
+    assert_eq!(m.vma2_usb_receive(&mut ram, a, &[9]), Err(Error::State));
     assert_eq!(m.bus.read(bar + 18, Half, a), Ok(4));
     assert_eq!(m.bus.read(bar + 0x404, Word, a), Ok(0));
     for queue in 0..4 {

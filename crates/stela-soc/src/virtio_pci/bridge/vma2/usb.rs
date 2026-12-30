@@ -60,7 +60,8 @@ impl Usb {
             if word(bank, 4) != 1 {
                 continue;
             }
-            match crate::virtio_pci::live::peek_posted(port, bank) {
+            let consumed = if index == 0 { f.consumed } else { 0 };
+            match crate::virtio_pci::live::peek_posted(port, bank, consumed) {
                 Ok(snapshot) => stats[..4].copy_from_slice(&snapshot),
                 Err(error) => {
                     self.first_error.get_or_insert((index, error));
@@ -68,6 +69,16 @@ impl Usb {
                 }
             }
         }
+    }
+
+    pub fn receive(
+        &mut self,
+        port: &mut stela_contracts::dma::Port<'_, '_>,
+        frame: &[u8],
+    ) -> Result<bool> {
+        let delivered = self.function.receive_frame(port, &self.banks[0], frame)?;
+        self.next_poll = 0;
+        Ok(delivered)
     }
 
     pub fn stats(&self) -> [u64; 12] {

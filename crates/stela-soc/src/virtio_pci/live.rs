@@ -85,19 +85,26 @@ impl SplitRing {
     }
 }
 
-/// Inspect an idle device's first posted descriptor without touching payloads
-/// or publishing completions. No entries have been consumed since reset.
 #[cfg(any(test, feature = "vma2-pcie"))]
-pub(super) fn peek_posted(p: &mut Port<'_, '_>, bank: &[u8]) -> Result<[u64; 4]> {
-    let ring = SplitRing::layout(bank)?;
-    let (count, _) = ring.pending(p, 0)?;
-    let mut stats = [u64::from(ring.n), u64::from(count), 0, 0];
-    if count != 0 {
-        let head = u16::from_le_bytes(fetch(p, ring.avail.start + 4)?);
-        if head >= ring.n {
+impl SplitRing {
+    fn first(&self, p: &mut Port<'_, '_>, consumed: u16) -> Result<(u16, [u8; 16])> {
+        let slot = u64::from(consumed % self.n);
+        let head = u16::from_le_bytes(fetch(p, self.avail.start + 4 + 2 * slot)?);
+        if head >= self.n {
             return Err(Error::InvalidDescriptor(head));
         }
-        let d = fetch::<16>(p, ring.desc.start + 16 * u64::from(head))?;
+        Ok((head, fetch(p, self.desc.start + 16 * u64::from(head))?))
+    }
+}
+
+/// Inspect the first pending descriptor without touching payloads or completing it.
+#[cfg(any(test, feature = "vma2-pcie"))]
+pub(super) fn peek_posted(p: &mut Port<'_, '_>, bank: &[u8], consumed: u16) -> Result<[u64; 4]> {
+    let ring = SplitRing::layout(bank)?;
+    let (count, _) = ring.pending(p, consumed)?;
+    let mut stats = [u64::from(ring.n), u64::from(count), 0, 0];
+    if count != 0 {
+        let (_, d) = ring.first(p, consumed)?;
         stats[2] = u64::from(dword(&d, 8));
         stats[3] = u64::from(word(&d, 12));
     }
@@ -105,6 +112,55 @@ pub(super) fn peek_posted(p: &mut Port<'_, '_>, bank: &[u8]) -> Result<[u64; 4]>
 }
 
 impl Function {
+    /// One host frame per standalone writable descriptor. Only the RX bank
+    /// uses this cursor. Leave surplus buffers posted for subsequent frames.
+    #[cfg(any(test, feature = "vma2-pcie"))]
+    pub(super) fn receive_frame(
+        &mut self,
+        p: &mut Port<'_, '_>,
+        bank: &[u8],
+        frame: &[u8],
+    ) -> Result<bool> {
+        if self.common[20] != READY || self.config[4] & 6 != 6 || word(bank, 4) != 1 {
+            return Err(Error::State);
+        }
+        if frame.is_empty() || frame.len() > 131072 {
+            return Err(Error::TransferSize(frame.len()));
+        }
+        let ring = SplitRing::layout(bank)?;
+        let (count, flags) = ring.pending(p, self.consumed)?;
+        if count == 0 {
+            return Ok(false);
+        }
+        let (head, d) = ring.first(p, self.consumed)?;
+        if word(&d, 12) != 2 {
+            return Err(Error::DescriptorFlags(word(&d, 12)));
+        }
+        let buf = range(address(&d, 0), dword(&d, 8) as usize, 1)?;
+        if frame.len() > dword(&d, 8) as usize {
+            return Err(Error::TransferSize(frame.len()));
+        }
+        if [&ring.desc, &ring.avail, &ring.used].iter().any(|r| overlap(r, &buf)) {
+            return Err(Error::BufferOverlap);
+        }
+        let entry = ring.used.start + 4 + 8 * u64::from(self.consumed % ring.n);
+        let idx = ring.used.start + 2;
+        for (addr, len) in [(buf.start, frame.len()), (entry, 8), (idx, 2)] {
+            p.check(addr, len, true).map_err(|_| Error::Dma)?;
+        }
+        let item = u64::from(head) | ((frame.len() as u64) << 32);
+        let next = self.consumed.wrapping_add(1);
+        p.write(buf.start, frame).map_err(|_| Error::Dma)?;
+        p.write(entry, &item.to_le_bytes()).map_err(|_| Error::Dma)?;
+        core::sync::atomic::fence(core::sync::atomic::Ordering::Release);
+        p.write(idx, &next.to_le_bytes()).map_err(|_| Error::Dma)?;
+        self.consumed = next;
+        if flags & 1 == 0 {
+            self.isr |= 1;
+        }
+        Ok(true)
+    }
+
     pub(crate) fn service_dma(
         &mut self,
         p: &mut Port<'_, '_>,
