@@ -222,7 +222,7 @@ fn vma2_disk_queue() {
     let map = Platform::GOLDEN_GATE;
     let mut bus = Bus::new();
     let id = map.install(&mut bus, None).unwrap();
-    let mut disk = RamDisk::new("root", 4, 4096);
+    let mut disk = RamDisk::new("root", 257, 4096);
     disk.bytes[4096..8192].fill(0xa5);
     bus.device_mut::<Host>(id)
         .unwrap()
@@ -253,7 +253,7 @@ fn vma2_disk_queue() {
     ] {
         bus.write(addr, w, v, a).unwrap();
     }
-    assert_eq!(bus.read(bar + 0x300, Double, a), Ok(32));
+    assert_eq!(bus.read(bar + 0x300, Double, a), Ok(257 * 8));
     assert_eq!(bus.read(bar + 4, Word, a), Ok(64));
     for (i, byte) in 4096u32.to_le_bytes().iter().enumerate() {
         bus.write(bar + 0x314 + i as u64, Byte, u64::from(*byte), a).unwrap();
@@ -265,7 +265,7 @@ fn vma2_disk_queue() {
         (0u32, 8u64, 0),
         (1, 16, 0),
         (0, 16, 0),
-        (0, 32, 1),
+        (0, 257 * 8, 1),
         (0, 1, 1),
     ]
     .into_iter()
@@ -312,6 +312,34 @@ fn vma2_disk_queue() {
                     .iter()
                     .all(|&b| b == if n == 0 { 0xa5 } else { 0x37 })
             );
+        }
+    }
+    // Read a full MiB, then reject an oversized chain before any I/O.
+    let bytes = 1usize << 20;
+    ram.0.resize(512 + bytes + 4096, 0);
+    ram.0[264..272].copy_from_slice(&8u64.to_le_bytes());
+    ram.0[32..40].copy_from_slice(&(RAM + 300).to_le_bytes());
+    for (index, len) in [(6, bytes), (7, bytes + 4096)] {
+        ram.0[24..28].copy_from_slice(&(len as u32).to_le_bytes());
+        ram.0[300] = 0xff;
+        ram.0[66] = index;
+        bus.write(bar + 256, Half, 0, a).unwrap();
+        let result = bus.device_mut::<Host>(id).unwrap().service(&mut Port {
+            memory: &mut ram,
+            iommu: &mut Physical,
+            stream: 0,
+            access: a,
+        });
+        if len == bytes {
+            assert_eq!(result, Ok(1));
+            assert_eq!(ram.0[300], 0);
+            assert_eq!(ram.0[512], 0xa5);
+            assert_eq!(ram.0[512 + 4096], 0x37);
+            assert_eq!(bus.read(bar + 512, Byte, a), Ok(1));
+        } else {
+            assert_eq!(result, Err(crate::virtio_pci::Error::TransferSize(len)));
+            assert_eq!(ram.0[300], 0xff);
+            assert_eq!(ram.0[130], 6);
         }
     }
 }

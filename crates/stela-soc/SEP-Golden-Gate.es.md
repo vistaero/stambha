@@ -1040,7 +1040,7 @@ El servicio VMAPPLE_PAC_SET_B_KEYS (0xc1000003) aún recibe la respuesta
 de función no admitida. Falta comprobar el cambio de contexto PAC en la
 CPU virtual. No se alcanzó el escritorio ni se ejecutó ADI.
 
-### VMA2, cambio de contexto PAC (26B131, v53)
+### VMA2, cambio de contexto PAC (26B131, v52 a v54)
 
 La [interfaz de XNU](https://github.com/apple-oss-distributions/xnu/blob/main/osfmk/arm64/hv_hvc.h)
 asigna 0xc1000003 a `SET_B_KEYS` y 0xc1000004 a `SET_EL0_DIVERSIFIER`.
@@ -1061,6 +1061,25 @@ El intérprete y el traductor seleccionan el mismo banco. Al cruzar entre
 EL0 y EL2 con bancos separados, el motor vuelve a enlazar las direcciones
 de las claves. Las transiciones nativas que solo actualizan etiquetas
 no bastan para cambiar esas direcciones.
+
+En v52 y v53 se invirtieron los selectores y apareció una excepción
+al intentar cargar launchd. Con el orden corregido, dos ensayos v54
+superaron ese punto y se detuvieron tras 818 lecturas del anfitrión.
+El registro indicó un rechazo de la cola DMA sin detallar el motivo.
+
+### VMA2, lecturas de arranque de launchd (26B131, v55)
+
+Se amplió el límite de la cadena de disco de 128 KiB a 1 MiB más
+16 bytes para la cabecera. Las otras funciones conservan el límite
+de 4 KiB y siguen vigentes las comprobaciones de acceso DMA. La cola
+informa de errores de tamaño y solapamiento sin registrar los datos.
+La prueba de disco cubre una lectura de 1 MiB y el rechazo de una
+solicitud de 1 MiB más 4 KiB.
+
+Con la misma capa temporal, la v55 alcanzó 964 lecturas y dyld del PID 1
+confirmó el mapeo de la caché compartida. Después se repitió el bloque
+0xfffffe0009ed5144 al solicitar 0xc1000005. La v54 no registraba el
+tamaño de la solicitud fallida, por lo que su tamaño exacto se desconoce.
 
 ## Comprobaciones pendientes
 

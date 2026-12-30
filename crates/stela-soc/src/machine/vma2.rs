@@ -179,8 +179,10 @@ impl Board {
         let (id, level) = pci.intx();
         gic.line(id as usize, level);
         gic.line(id as usize + 1, pci.disk_irq());
-        done.map(|_| ()).map_err(|_| {
-            DeviceError::TransferRefused(stela_contracts::refuse!("VMA2 DMA queue rejected"))
+        done.map(|_| ()).map_err(|error| {
+            DeviceError::TransferRefused(stela_contracts::refuse!(
+                "VMA2 DMA queue rejected: {reason}", reason = alloc::format!("{error:?}")
+            ))
         })
     }
     pub fn call(

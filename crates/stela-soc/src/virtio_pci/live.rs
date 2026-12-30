@@ -50,7 +50,14 @@ impl Function {
         if self.common[20] != READY || self.config[4] & 6 != 6 {
             return Err(Error::State);
         }
-        let limit = if self.config[..4] == 0x1a00106bu32.to_le_bytes() { (128 << 10) + 16 } else { 4096 };
+        // A VMA2 storage chain can span up to 64 guest pages. Count the
+        // block header separately from the data and keep other functions
+        // at their original 4 KiB bound.
+        let limit = if self.config[..4] == 0x1a00106bu32.to_le_bytes() {
+            (1 << 20) + 16
+        } else {
+            4096
+        };
         let n = word(&self.common, 24);
         let ring = |i, len, align| range(address(&self.common, i), len, align);
         let desc = ring(32, 16 * n as usize, 16)?;
@@ -79,7 +86,10 @@ impl Function {
                 let d = fetch::<16>(p, desc.start + 16 * u64::from(id))?;
                 let flags = word(&d, 12);
                 let len = dword(&d, 8) as usize;
-                if flags & !3 != 0 || len > limit {
+                if len > limit {
+                    return Err(Error::TransferSize(len));
+                }
+                if flags & !3 != 0 {
                     return Err(Error::Queue);
                 }
                 let buf = range(address(&d, 0), len, 1)?;
@@ -88,18 +98,21 @@ impl Function {
                     .chain(buffers.iter())
                     .any(|r| overlap(r, &buf))
                 {
-                    return Err(Error::Queue);
+                    return Err(Error::BufferOverlap);
                 }
                 if flags & 2 != 0 {
                     capacity += len;
                     if capacity > limit {
-                        return Err(Error::Queue);
+                        return Err(Error::TransferSize(capacity));
                     }
                     p.check(buf.start, len, true).map_err(|_| Error::Dma)?;
                     output.push((buf.start, len));
                 } else {
                     let start = request.len();
-                    if capacity != 0 || start + len > limit {
+                    if start + len > limit {
+                        return Err(Error::TransferSize(start + len));
+                    }
+                    if capacity != 0 {
                         return Err(Error::Queue);
                     }
                     request.resize(start + len, 0);

@@ -21,6 +21,8 @@ pub enum Error {
     Access,
     State,
     Queue,
+    TransferSize(usize),
+    BufferOverlap,
     Dma,
     Backend,
 }
