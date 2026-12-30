@@ -229,6 +229,9 @@ pub struct Answers<R> {
     pub staged: Staged,
     /// Apple's signing service, only when the user enables it (`tss`).
     pub signer: Option<tss::Signer>,
+    /// Matched against the existing boot hash by the loader, then against
+    /// the device and restore identity before StartRestore.
+    pub vma2_boot_ticket: Option<Vec<u8>>,
     /// The root tickets Apple personalized for this restore, each asked once;
     /// the AP one is the ticket the restore booted under ([`Self::boot_with`]).
     roots: BTreeMap<tss::Root, Ticket>,
@@ -243,6 +246,7 @@ impl<R: ReadAt> Answers<R> {
             fdr_commit: None,
             staged: Staged::default(),
             signer: None,
+            vma2_boot_ticket: None,
             roots: BTreeMap::new(),
             clock: None,
         }
@@ -388,6 +392,10 @@ impl<R: ReadAt> Answers<R> {
     }
 
     fn root_for(&mut self, identity: &Identity, args: &Value, root: tss::Root) -> Result<Ticket> {
+        if root == tss::Root::Ap && self.vma2_boot_ticket.is_some() {
+            return self.roots.get(&root).cloned()
+                .ok_or(Error::Invalid("VMA2 ticket has not passed HardwareInfo checks"));
+        }
         let Some(signer) = self.signer.as_mut() else {
             return self.global(identity, args, false);
         };
@@ -400,8 +408,26 @@ impl<R: ReadAt> Answers<R> {
         self.roots.insert(root, ticket.clone());
         Ok(ticket)
     }
-    /// The ticket that covers component `name`: Cryptex1 components keep the
-    /// IPSW's global cryptex ticket, every other one the AP root ticket.
+    /// Keep a supplied AP ticket separate from recoveryOS and Cryptex tickets.
+    pub(super) fn bind_vma2_ticket(&mut self, hw: &Value) -> Result<()> {
+        if let Some(bytes) = &self.vma2_boot_ticket {
+            let identity = self.store.identity();
+            if self.signer.is_some() || self.store.manifest().device_class != "vma2macosap" {
+                return Err(Error::Invalid("unexpected VMA2 ticket source"));
+            }
+            let ecid = hw.required("UniqueChipID")?.bits()?;
+            let (ticket, _) = Ticket::booted(bytes.clone(), identity, ecid)?;
+            for name in ["RestoreKernelCache", "RestoreRamDisk", "RestoreTrustCache"] {
+                let digest = identity.component(name)?.required("Digest")?.data()?;
+                if digest.len() != 48 || ticket.tags_with(digest).is_empty() {
+                    return Err(Error::Invalid("VMA2 ticket lacks restore component digest"));
+                }
+            }
+            self.roots.insert(tss::Root::Ap, ticket);
+        }
+        Ok(())
+    }
+
     fn ticket_for(&mut self, identity: &Identity, args: &Value, name: &str) -> Result<Ticket> {
         match name.starts_with("Cryptex1,") {
             true => self.global(identity, args, true),

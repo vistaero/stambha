@@ -98,7 +98,8 @@ pub(super) fn load(
         };
         #[cfg(feature = "vma2-boot")]
         let entropy_regions = options.virtual_mac().then(|| {
-            validate_virtual_mac(options, source).unwrap_or_else(|e| output::fatal(e))
+            let ticket = super::restore::inventory_file(handoff, crate::system::VMA2_TICKET);
+            validate_virtual_mac(options, source, ticket).unwrap_or_else(|e| output::fatal(e))
         });
         if !host.write_ram(options.load, source) {
             output::fatal("guest image does not fit guest DRAM at its load address");
@@ -191,7 +192,7 @@ fn load_aux_nvram(
 }
 
 #[cfg(feature = "vma2-boot")]
-fn validate_virtual_mac(options: &Options, source: &[u8]) -> Result<([(u64, usize); 2], (u64, u64), (u64, u64), Option<(u64, Option<u64>)>)> {
+fn validate_virtual_mac(options: &Options, source: &[u8], ticket: Option<&[u8]>) -> Result<([(u64, usize); 2], (u64, u64), (u64, u64), Option<(u64, Option<u64>)>)> {
     use stela_loader::{apple_device_tree::DeviceTree, boot_args};
     use stela_soc::virtio_pci::bridge::vma2::Platform;
     let slice = |address: u64, size: usize| {
@@ -242,6 +243,18 @@ fn validate_virtual_mac(options: &Options, source: &[u8]) -> Result<([(u64, usiz
         args.mem_size, options.entry, options.x0
     ));
     // Report only the handoff structure. A pointer is not proof of trust.
+    if let Some(bytes) = ticket {
+        let hash = dt.property("/chosen", "boot-manifest-hash")
+            .filter(|p| !p.placeholder && p.value.len() == 48 && p.value.iter().any(|b| *b != 0))
+            .ok_or(refuse!("VMA2 ticket needs an existing boot manifest hash"))?;
+        let manifest = stela_loader::im4m::parse(bytes)
+            .map_err(|_| refuse!("invalid VMA2 boot IM4M"))?;
+        if manifest.digest.as_slice() != hash.value.as_slice() {
+            return Err(refuse!("VMA2 ticket differs from boot manifest hash"));
+        }
+    } else if options.vma2_erase {
+        output::arguments(format_args!("VMA2 restore: no personalized AP ticket in inventory\n"));
+    }
     let rows = |path: &str| dt.node(path).map_or(0, |node| {
         node.properties.iter().filter(|p| {
             !matches!(p.name(), "name" | "AAPL,phandle" | "phandle")

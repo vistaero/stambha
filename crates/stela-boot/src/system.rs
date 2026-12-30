@@ -294,6 +294,7 @@ type BundleFiles = Vec<(String, Region)>;
 
 /// The names the restore inventory and its block hashes take among the
 /// bundle files the engine receives.
+pub const VMA2_TICKET: &str = "vma2-ap.im4m";
 pub const RESTORE_INVENTORY_FILE: &str = "restore-payload.json";
 pub const RESTORE_BLOCKS_FILE: &str = "restore-blocks.bin";
 pub const INSTALL_PIECES_FILE: &str = "install-pieces.bin";
@@ -392,6 +393,7 @@ fn inputs(options: &[u8], mut volume: FileSystem) -> Result<Inputs> {
     };
     if let Some(inventory) = inventory {
         let reserved = [
+            VMA2_TICKET,
             RESTORE_INVENTORY_FILE,
             RESTORE_BLOCKS_FILE,
             INSTALL_PIECES_FILE,
@@ -406,6 +408,12 @@ fn inputs(options: &[u8], mut volume: FileSystem) -> Result<Inputs> {
             ));
         }
         files.push((String::from(RESTORE_INVENTORY_FILE), inventory.manifest));
+        if let Some(ticket) = inventory.vma2_ticket {
+            if !system.vma2_erase {
+                return Err(refuse!("VMA2 ticket outside a VMA2 restore"));
+            }
+            files.push((String::from(VMA2_TICKET), ticket));
+        }
         if let Some(diagnostic) = inventory.fdr_diagnostic {
             files.push((String::from(stela_runtime::restore::fdr::FILE), diagnostic));
         }

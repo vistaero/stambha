@@ -225,6 +225,7 @@ impl<R: ReadAt, H: Copy + Eq> Driver<R, H> {
     /// nothing queued and may be repeated.
     fn start(&mut self) -> Result<()> {
         self.answers.store.prepare()?;
+        self.session.bind_vma2_ticket(&mut self.answers)?;
         let message = self.session.start_for(&self.answers, self.route)?;
         self.frame.queue(&message, false)?;
         Ok(())

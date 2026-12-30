@@ -164,6 +164,10 @@ impl Session {
     pub fn start<R: ReadAt>(&mut self, answers: &Answers<R>) -> Result<Value> {
         self.start_for(answers, Route::Stock)
     }
+    pub(super) fn bind_vma2_ticket<R: ReadAt>(&self, answers: &mut Answers<R>) -> Result<()> {
+        answers.bind_vma2_ticket(self.hardware.as_ref().ok_or(Error::Invalid("missing HardwareInfo"))?)
+    }
+
     pub fn start_for<R: ReadAt>(&mut self, answers: &Answers<R>, route: Route) -> Result<Value> {
         if self.phase != Phase::Ready {
             return Err(Error::Invalid("StartRestore phase"));

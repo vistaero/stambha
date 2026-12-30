@@ -282,6 +282,7 @@ pub(crate) fn read(directory: &str, verify_topology: bool) -> Result<Retained> {
 
 /// The restore inventory as it was read, and what it names beside itself.
 pub struct Inventory {
+    pub vma2_ticket: Option<Region>,
     pub manifest: Region,
     /// Explicit opt-in experiment beside the inventory; never factory trust.
     pub fdr_diagnostic: Option<Region>,
@@ -407,7 +408,22 @@ pub fn with_inventory(
                 Err(_) => return Err(refuse!("cannot open the FDR diagnostic")),
             };
         check(&mut root, directory, &parsed)?;
+        let mut vma2_ticket = None;
+        if parsed.device_class == "vma2macosap" {
+            let path = format!("{directory}\\{}", crate::system::VMA2_TICKET);
+            let name = CString16::try_from(path.as_str())
+                .map_err(|_| refuse!("invalid VMA2 ticket path"))?;
+            match root.open(&name, FileMode::Read, FileAttribute::empty()) {
+                Ok(file) => {
+                    drop(file);
+                    vma2_ticket = Some(read_bounded(&mut root, &path, 1..=1048576)?);
+                }
+                Err(e) if e.status() == uefi::Status::NOT_FOUND => {}
+                Err(_) => return Err(refuse!("cannot open VMA2 boot ticket")),
+            }
+        }
         found = Some(Inventory {
+            vma2_ticket,
             manifest,
             fdr_diagnostic,
             blocks,

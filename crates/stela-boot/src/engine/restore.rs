@@ -883,6 +883,10 @@ impl Experiment {
                 .map_err(|error| refuse!("restore block hashes: {error}", %error))?;
         }
         let mut answers = Answers::new(store);
+        if usb.is_none() {
+            answers.vma2_boot_ticket = inventory_file(handoff, crate::system::VMA2_TICKET)
+                .map(|bytes| bytes.to_vec());
+        }
         let route = match mode {
             Mode::Install if answers.has_system_image() => Route::Stock,
             Mode::Install => Route::Recovery,

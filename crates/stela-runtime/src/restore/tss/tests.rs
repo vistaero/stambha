@@ -206,6 +206,20 @@ impl Transport for Signing {
 }
 
 #[test]
+fn supplied_ap_ticket_cannot_fall_back_to_global_before_binding() {
+    use super::super::answers::Answers;
+    let mut answers = Answers::new(super::super::store::tests::fixture(b"x", false));
+    answers.vma2_boot_ticket = Some(vec![1, 2, 3]);
+    let request = Value::dict([("DataType", Value::from("RootTicket"))]);
+    let Err(Error::Refused { reason, .. }) = answers.plan(&request) else {
+        panic!("unbound VMA2 ticket was not refused");
+    };
+    assert!(alloc::format!("{reason}").contains("VMA2 ticket has not passed HardwareInfo checks"));
+    let hw = Value::dict([("UniqueChipID", Value::Integer(42))]);
+    assert!(answers.bind_vma2_ticket(&hw).is_err());
+}
+
+#[test]
 fn vma2_argumentless_root_requests_use_separate_ticket_caches() {
     use super::super::answers::Answers;
     let mut answers = Answers::new(super::super::store::tests::fixture(b"x", false));
