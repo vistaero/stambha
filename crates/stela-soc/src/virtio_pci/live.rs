@@ -44,6 +44,66 @@ fn fetch<const N: usize>(p: &mut Port<'_, '_>, addr: u64) -> Result<[u8; N]> {
     p.read(addr, &mut bytes).map_err(|_| Error::Dma)?;
     Ok(bytes)
 }
+struct SplitRing {
+    n: u16,
+    desc: Range<u64>,
+    avail: Range<u64>,
+    used: Range<u64>,
+}
+
+impl SplitRing {
+    fn layout(bank: &[u8]) -> Result<Self> {
+        let n = word(bank, 0);
+        if !n.is_power_of_two() || n > super::MAX {
+            return Err(Error::Queue);
+        }
+        let ring = |i, len, align| range(address(bank, i), len, align);
+        let desc = ring(8, 16 * n as usize, 16)?;
+        // No EVENT_IDX. The optional event words may belong to another ring.
+        let avail = ring(16, 4 + 2 * n as usize, 2)?;
+        let used = ring(24, 4 + 8 * n as usize, 4)?;
+        if overlap(&desc, &avail) || overlap(&desc, &used) || overlap(&avail, &used) {
+            return Err(Error::RingOverlap {
+                entries: n,
+                avail_from_desc: i128::from(avail.start) - i128::from(desc.start),
+                used_from_desc: i128::from(used.start) - i128::from(desc.start),
+            });
+        }
+        Ok(Self { n, desc, avail, used })
+    }
+
+    fn pending(&self, p: &mut Port<'_, '_>, consumed: u16) -> Result<(u16, u16)> {
+        let header = fetch::<4>(p, self.avail.start)?;
+        let count = word(&header, 2).wrapping_sub(consumed);
+        if count > self.n {
+            return Err(Error::QueueOverrun(count, self.n));
+        }
+        if count != 0 {
+            core::sync::atomic::fence(core::sync::atomic::Ordering::Acquire);
+        }
+        Ok((count, word(&header, 0)))
+    }
+}
+
+/// Inspect an idle device's first posted descriptor without touching payloads
+/// or publishing completions. No entries have been consumed since reset.
+#[cfg(any(test, feature = "vma2-pcie"))]
+pub(super) fn peek_posted(p: &mut Port<'_, '_>, bank: &[u8]) -> Result<[u64; 4]> {
+    let ring = SplitRing::layout(bank)?;
+    let (count, _) = ring.pending(p, 0)?;
+    let mut stats = [u64::from(ring.n), u64::from(count), 0, 0];
+    if count != 0 {
+        let head = u16::from_le_bytes(fetch(p, ring.avail.start + 4)?);
+        if head >= ring.n {
+            return Err(Error::InvalidDescriptor(head));
+        }
+        let d = fetch::<16>(p, ring.desc.start + 16 * u64::from(head))?;
+        stats[2] = u64::from(dword(&d, 8));
+        stats[3] = u64::from(word(&d, 12));
+    }
+    Ok(stats)
+}
+
 impl Function {
     pub(crate) fn service_dma(
         &mut self,
@@ -61,24 +121,9 @@ impl Function {
         } else {
             4096
         };
-        let n = word(&self.common, 24);
-        let ring = |i, len, align| range(address(&self.common, i), len, align);
-        let desc = ring(32, 16 * n as usize, 16)?;
-        // No EVENT_IDX. The optional event words may belong to another ring.
-        let avail = ring(40, 4 + 2 * n as usize, 2)?;
-        let used = ring(48, 4 + 8 * n as usize, 4)?;
-        if overlap(&desc, &avail) || overlap(&desc, &used) || overlap(&avail, &used) {
-            return Err(Error::RingOverlap {
-                entries: n,
-                avail_from_desc: i128::from(avail.start) - i128::from(desc.start),
-                used_from_desc: i128::from(used.start) - i128::from(desc.start),
-            });
-        }
-        let header = fetch::<4>(p, avail.start)?;
-        let count = word(&header, 2).wrapping_sub(self.consumed);
-        if count > n {
-            return Err(Error::QueueOverrun(count, n));
-        }
+        let ring = SplitRing::layout(&self.common[24..])?;
+        let (count, avail_flags) = ring.pending(p, self.consumed)?;
+        let SplitRing { n, desc, avail, used } = ring;
         for _ in 0..count {
             let slot = u64::from(self.consumed % n);
             let head = u16::from_le_bytes(fetch(p, avail.start + 4 + 2 * slot)?);
@@ -159,7 +204,7 @@ impl Function {
             p.write(used.start + 2, &next.to_le_bytes())
                 .map_err(|_| Error::Dma)?;
             self.consumed = next;
-            if word(&header, 0) & 1 == 0 {
+            if avail_flags & 1 == 0 {
                 self.isr |= 1;
             }
         }

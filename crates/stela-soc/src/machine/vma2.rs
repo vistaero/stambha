@@ -40,6 +40,10 @@ impl AppleDevices {
             .attach_usb().map_err(|_| MapError::InvalidSharedView)
     }
 
+    pub fn vma2_usb_queues(&self) -> Option<[[u64; 5]; 2]> {
+        self.bus.device::<Host>(self.vma2.as_ref()?.pci)?.usb_queues()
+    }
+
     pub fn vma2_usb_stats(&self) -> Option<[u64; 6]> {
         self.bus.device::<Host>(self.vma2.as_ref()?.pci)?.usb_stats()
     }
@@ -374,13 +378,39 @@ fn vma2_usb_banks_queues_and_does_not_complete_disconnected_requests() {
     for queue in [0, 1] {
         m.bus.write(bar + 22, Half, queue, a).unwrap();
         assert_eq!(m.bus.read(bar + 28, Half, a), Ok(0));
-        m.bus.write(bar + 32, Double, 0x80000000 + 4096 * queue, a).unwrap();
+        m.bus.write(bar + 24, Half, 8, a).unwrap();
+        for (off, addr) in [(32, 256), (40, 512), (48, 768)] {
+            m.bus.write(bar + off, Double, addr + 4096 * queue, a).unwrap();
+        }
         m.bus.write(bar + 28, Half, 1, a).unwrap();
     }
     m.bus.write(bar + 20, Byte, 15, a).unwrap();
     m.bus.write(bar + 22, Half, 0, a).unwrap();
-    assert_eq!(m.bus.read(bar + 32, Double, a), Ok(0x80000000));
+    assert_eq!(m.bus.read(bar + 32, Double, a), Ok(256));
+    let mut ram = Ram([0; 8192]);
+    let board = m.vma2.as_ref().unwrap();
+    ram.0[514] = 1;
+    ram.0[516] = 3;
+    ram.0[304..312].copy_from_slice(&1024u64.to_le_bytes());
+    ram.0[312] = 64;
+    ram.0[316] = 2;
+    let before = ram.0;
+    board.pump(&mut m.bus, &mut ram, a).unwrap();
+    assert_eq!(m.vma2_usb_queues(), Some([[8, 1, 64, 2, 0], [8, 0, 0, 0, 0]]));
+    assert_eq!(ram.0, before);
+    ram.0[4096 + 514] = 9; // producer overrun
+    m.bus.write(slot + 4, Half, 2, a).unwrap();
+    a.now += 24_000_000;
+    board.pump(&mut m.bus, &mut ram, a).unwrap();
+    assert_eq!(m.vma2_usb_queues().unwrap()[1][4], 0);
+    m.bus.write(slot + 4, Half, 6, a).unwrap();
+    board.pump(&mut m.bus, &mut ram, a).unwrap();
+    assert_eq!(m.vma2_usb_queues().unwrap()[1][4], 1);
+    ram.0[4096 + 514] = 1;
+    ram.0[4096 + 264] = 32;
     m.bus.write(bar + 256, Half, 1, a).unwrap();
+    board.pump(&mut m.bus, &mut ram, a).unwrap();
+    assert_eq!(m.vma2_usb_queues().unwrap()[1], [8, 1, 32, 0, 1]);
     assert_eq!(m.vma2_usb_stats(), Some([15, 1, 1, 1, 0, 1]));
     assert_eq!(m.bus.read(bar + 512, Byte, a), Ok(0));
     assert!(m.bus.write(bar + 22, Half, 2, a).is_err());

@@ -1349,6 +1349,25 @@ ambas colas habilitadas y cero avisos. La próxima prueba de transporte
 debe distinguir una cola vacía de una con búferes publicados antes de
 DRIVER_OK. No asumir que cada publicación tiene un aviso asociado.
 
+### Búferes de recepción USB sin aviso
+
+El ensayo 77 sondeó los metadatos de ambas colas con bus mastering
+habilitado. En recuperación y en el arranque normal se observó lo mismo
+sin avisos ni errores de sondeo. Cada cola tenía 64 entradas. La cola 0
+tenía cuatro cadenas pendientes y el primer descriptor permitía escribir
+131072 bytes, sin continuación. La cola 1 estaba vacía. La medición
+conserva la última muestra válida hasta la siguiente activación. No
+lee el contenido de los búferes ni avanza el índice de completados.
+
+Recuperación esperó al host y completó 435 operaciones raíz y 16 AUX.
+Sobre la misma capa de prueba con 8 GiB, el sistema instalado recibió
+NVRAM de generación 4 y completó 2257 operaciones raíz y 30 AUX.
+AppleVPKeyStore volvió a indicar `no D-key present` antes del pánico
+en `operations_xart.c:2569`. Para implementar el transporte falta
+identificar el formato del primer evento del host para la cola 0.
+La capacidad del descriptor no determina el tamaño de ese mensaje.
+No se ha demostrado una relación entre el transporte USB y el pánico.
+
 ## Comprobaciones pendientes
 
 1. Probar la desencapsulación y el ciclo de vida de un elemento temporal del llavero desde macOS.

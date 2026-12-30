@@ -1536,6 +1536,9 @@ fn finish<H: Host>(
         if let Some(stats) = machine.devices.with(|d| d.vma2_usb_stats()) {
             output::arguments(format_args!("VMA2 USB status/queues/activations/kicks={stats:?}\n"));
         }
+        if let Some(q) = machine.devices.with(|d| d.vma2_usb_queues()) {
+            output::arguments(format_args!("VMA2 USB size/pending/head-len/flags/errors={q:?}\n"));
+        }
         if let Some(counts) = machine.devices.with(|d| d.bdif_stats()) {
             output::arguments(format_args!("VMA2 BDIF probes/reads/writes/errors={counts:?}\n"));
             let aux = machine.devices.with(|d| d.vma2_aux_io());

@@ -12,6 +12,8 @@ pub(super) struct Usb {
     // Lifetime counters remain visible to the host after guest shutdown.
     activations: u64,
     notifications: [u64; 2],
+    next_poll: u64,
+    pub queues: [[u64; 5]; 2],
 }
 
 impl Usb {
@@ -28,7 +30,26 @@ impl Usb {
             other,
             activations: 0,
             notifications: [0; 2],
+            next_poll: 0,
+            queues: [[0; 5]; 2],
         })
+    }
+
+    // Drivers can post buffers before DRIVER_OK without ringing a doorbell.
+    // Sample metadata at most once per guest second between notifications.
+    pub fn poll(&mut self, port: &mut stela_contracts::dma::Port<'_, '_>) {
+        let f = &self.function;
+        if f.common[20] != READY || f.config[4] & 6 != 6 || port.access.now < self.next_poll {
+            return;
+        }
+        self.next_poll = port.access.now.saturating_add(24_000_000);
+        for (i, stats) in self.queues.iter_mut().enumerate() {
+            let bank = if i == self.selected as usize { &f.common[24..] } else { &self.other };
+            match crate::virtio_pci::live::peek_posted(port, bank) {
+                Ok(snapshot) => stats[..4].copy_from_slice(&snapshot),
+                Err(_) => stats[4] = stats[4].saturating_add(1),
+            }
+        }
     }
 
     pub fn stats(&self) -> [u64; 6] {
@@ -65,6 +86,7 @@ impl Usb {
                 }
                 let count = &mut self.notifications[index as usize];
                 *count = count.saturating_add(1);
+                self.next_poll = 0;
                 return Ok(0);
             }
             (20, 1, Some(15)) if word(&self.other, 4) != 1 => return Err(Error::State),
@@ -75,6 +97,8 @@ impl Usb {
             f.bar_write(off, size, value as u32)?;
             if previous != READY && f.common[20] == READY {
                 self.activations = self.activations.saturating_add(1);
+                self.queues = [[0; 5]; 2];
+                self.next_poll = 0;
             }
             if (off, size, value) == (20, 1, 0) {
                 self.selected = 0;

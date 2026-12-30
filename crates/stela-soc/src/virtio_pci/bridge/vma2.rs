@@ -163,6 +163,10 @@ impl Host {
         Some(self.usb.as_ref()?.stats())
     }
 
+    pub(crate) fn usb_queues(&self) -> Option<[[u64; 5]; 2]> {
+        Some(self.usb.as_ref()?.queues)
+    }
+
     pub(crate) fn usb_irq(&self) -> bool {
         self.usb.as_ref().is_some_and(|u| u.function.interrupt())
     }
@@ -211,6 +215,9 @@ impl Host {
     }
 
     pub fn service(&mut self, port: &mut Port<'_, '_>) -> Result<u16> {
+        if let Some(usb) = &mut self.usb {
+            usb.poll(port);
+        }
         let mut done = 0;
         for disk in self.disk.iter_mut().chain(self.aux.iter_mut()) {
             done += disk.service(port)?;
