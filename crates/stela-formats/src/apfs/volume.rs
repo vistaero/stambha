@@ -605,7 +605,10 @@ impl Volume {
             }
             let entry = self
                 .child(device, current.oid, component)
-                .map_err(|_| ApfsError::NotFound(format!("{path} ({component})")))?;
+                .map_err(|error| match error {
+                    ApfsError::NotFound(_) => ApfsError::NotFound(format!("{path} ({component})")),
+                    other => other,
+                })?;
             let inode = self.inode(device, entry.oid)?;
             if inode.kind == FileKind::Symlink
                 && (follow || !link_components.is_empty() || path_components.peek().is_some())

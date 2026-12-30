@@ -318,8 +318,10 @@ pub fn local_policies<R: ReadAt>(
 ) -> Result<Vec<(String, Vec<u8>)>> {
     let path = format!("{group}/{LOCAL_POLICY}");
     let device = &mut container.device;
-    let Ok(directory) = preboot.lookup(device, &path, true) else {
-        return Ok(Vec::new());
+    let directory = match preboot.lookup(device, &path, true) {
+        Ok(directory) => directory,
+        Err(ApfsError::NotFound(_)) => return Ok(Vec::new()),
+        Err(error) => return Err(error.into()),
     };
     let mut policies = Vec::new();
     for entry in preboot.entries(device, directory.oid)? {
@@ -556,6 +558,18 @@ pub fn read<R: ReadAt>(
 mod tests {
     use super::*;
     use crate::apfs::tests::fixture;
+
+    #[test]
+    fn unreadable_policy_directory_is_not_an_empty_policy_list() -> Result<()> {
+        let mut container = Container::open(fixture(), 0)?;
+        let (mut preboot, sets) = candidates(&mut container)?;
+        preboot.encrypted = true;
+        assert!(matches!(
+            local_policies(&mut container, &preboot, &sets[0].volume_group),
+            Err(PrebootError::Apfs(ApfsError::Encrypted))
+        ));
+        Ok(())
+    }
 
     #[test]
     fn a_personalized_ticket_names_its_ecid_and_no_other_name_does() {
