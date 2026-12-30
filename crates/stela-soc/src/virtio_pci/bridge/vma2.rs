@@ -5,6 +5,7 @@ use super::{Error, Result};
 use alloc::boxed::Box;
 pub mod gic;
 mod storage;
+mod usb;
 use stela_contracts::{
     adt::Node,
     bus::{
@@ -129,6 +130,7 @@ impl Platform {
                 identity: Identity(ecid),
                 disk: None,
                 aux: None,
+                usb: None,
                 pending: false,
             }),
             &[
@@ -145,9 +147,26 @@ pub struct Host {
     identity: Identity,
     disk: Option<Disk>,
     aux: Option<Disk>,
+    usb: Option<usb::Usb>,
     pending: bool,
 }
 impl Host {
+    pub(crate) fn attach_usb(&mut self) -> Result<()> {
+        if self.usb.is_some() {
+            return Err(Error::State);
+        }
+        self.usb = Some(usb::Usb::new()?);
+        Ok(())
+    }
+
+    pub(crate) fn usb_stats(&self) -> Option<[u64; 6]> {
+        Some(self.usb.as_ref()?.stats())
+    }
+
+    pub(crate) fn usb_irq(&self) -> bool {
+        self.usb.as_ref().is_some_and(|u| u.function.interrupt())
+    }
+
     pub fn attach(&mut self, device: Box<dyn BlockDevice>) -> Result<()> {
         if self.disk.is_some() {
             return Err(Error::State);
@@ -224,21 +243,22 @@ impl Host {
         }
         if (map.ecam..map.mmio).contains(&pa) {
             let off = (pa - map.ecam) as usize;
-            let disk = match off {
-                0x8000..0x9000 => self.disk.as_mut(),
-                0x10000..0x11000 => self.aux.as_mut(),
+            let function = match off {
+                0x8000..0x9000 => self.disk.as_mut().map(|d| &mut d.function),
+                0x10000..0x11000 => self.aux.as_mut().map(|d| &mut d.function),
+                0x18000..0x19000 => self.usb.as_mut().map(|d| &mut d.function),
                 _ => None,
             };
-            if let Some(disk) = disk {
+            if let Some(function) = function {
                 let off = off & 0xfff;
                 if off >= 256 {
                     return Ok(0);
                 }
                 if let Some(v) = write {
-                    disk.function.config_write(off, size, v as u32)?;
+                    function.config_write(off, size, v as u32)?;
                     return Ok(0);
                 }
-                return disk.function.config_read(off, size).map(u64::from);
+                return function.config_read(off, size).map(u64::from);
             }
             if off >= 4096 {
                 return Ok(width.mask());
@@ -259,6 +279,11 @@ impl Host {
             if let Some(off) = disk.function.decode(pa - map.mmio + map.pci_base, size) {
                 return disk.access(off, size, write);
             }
+        }
+        if let Some(usb) = &mut self.usb
+            && let Some(off) = usb.function.decode(pa - map.mmio + map.pci_base, size)
+        {
+            return usb.access(off, size, write);
         }
         let Some(off) = self.endpoint.decode(pa - map.mmio + map.pci_base, size) else {
             return Ok(width.mask());

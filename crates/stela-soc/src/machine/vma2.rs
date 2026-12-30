@@ -34,6 +34,16 @@ pub(super) struct Board {
 }
 
 impl AppleDevices {
+    pub fn install_vma2_usb(&mut self) -> Result<(), MapError> {
+        let pci = self.vma2.as_ref().ok_or(MapError::UnknownDevice)?.pci;
+        self.bus.device_mut::<Host>(pci).ok_or(MapError::UnknownDevice)?
+            .attach_usb().map_err(|_| MapError::InvalidSharedView)
+    }
+
+    pub fn vma2_usb_stats(&self) -> Option<[u64; 6]> {
+        self.bus.device::<Host>(self.vma2.as_ref()?.pci)?.usb_stats()
+    }
+
     pub fn vma2_disk_io(&self) -> Option<[u64; 2]> {
         self.bus.device::<Host>(self.vma2.as_ref()?.pci)?.disk_io()
     }
@@ -180,6 +190,7 @@ impl Board {
         gic.line(id as usize, level);
         gic.line(id as usize + 1, pci.disk_irq());
         gic.line(id as usize + 2, pci.aux_irq());
+        gic.line(id as usize + 3, pci.usb_irq());
         done.map(|_| ()).map_err(|error| {
             DeviceError::TransferRefused(stela_contracts::refuse!(
                 "VMA2 DMA queue rejected: {reason}", reason = alloc::format!("{error:?}")
@@ -338,6 +349,44 @@ fn test_board() -> AppleDevices {
     .unwrap();
     assert!(m.initial_pointer_keys(0).is_some());
     m
+}
+
+#[test]
+fn vma2_usb_banks_queues_and_does_not_complete_disconnected_requests() {
+    use stela_contracts::bus::Width::*;
+    let mut m = test_board();
+    let map = Platform::GOLDEN_GATE;
+    let slot = map.ecam + 0x18000;
+    let bar = map.mmio + 0xc000;
+    let mut latch = stela_contracts::interrupt::InterruptLatch::new();
+    let a = &mut Access::new(0, 0, &mut latch);
+    assert_eq!(m.bus.read(slot, Word, a), Ok(0xffff_ffff));
+    m.install_vma2_usb().unwrap();
+    assert!(m.install_vma2_usb().is_err());
+    assert_eq!(m.bus.read(slot, Word, a), Ok(0x1a01106b));
+    m.bus.write(slot + 16, Word, map.pci_base + 0xc000, a).unwrap();
+    m.bus.write(slot + 4, Half, 6, a).unwrap();
+    assert_eq!(m.bus.read(bar + 18, Half, a), Ok(2));
+    for (off, w, val) in [(20, Byte, 1), (20, Byte, 3), (8, Word, 1),
+                         (12, Word, 1), (20, Byte, 11)] {
+        m.bus.write(bar + off, w, val, a).unwrap();
+    }
+    for queue in [0, 1] {
+        m.bus.write(bar + 22, Half, queue, a).unwrap();
+        assert_eq!(m.bus.read(bar + 28, Half, a), Ok(0));
+        m.bus.write(bar + 32, Double, 0x80000000 + 4096 * queue, a).unwrap();
+        m.bus.write(bar + 28, Half, 1, a).unwrap();
+    }
+    m.bus.write(bar + 20, Byte, 15, a).unwrap();
+    m.bus.write(bar + 22, Half, 0, a).unwrap();
+    assert_eq!(m.bus.read(bar + 32, Double, a), Ok(0x80000000));
+    m.bus.write(bar + 256, Half, 1, a).unwrap();
+    assert_eq!(m.vma2_usb_stats(), Some([15, 1, 1, 1, 0, 1]));
+    assert_eq!(m.bus.read(bar + 512, Byte, a), Ok(0));
+    assert!(m.bus.write(bar + 22, Half, 2, a).is_err());
+    m.bus.write(bar + 20, Byte, 0, a).unwrap();
+    assert_eq!(m.vma2_usb_stats(), Some([0, 0, 0, 1, 0, 1]));
+    assert_eq!(m.bus.read(bar + 18, Half, a), Ok(2));
 }
 
 #[test]

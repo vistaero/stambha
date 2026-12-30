@@ -2163,6 +2163,8 @@ fn place_devices(
         devices.install_vma2(1, options.dram_base..options.dram_base + (8 << 30), disk, GuestConsole::default(), keys, ids, base..limit, wall)
             .unwrap_or_else(|e| output::fatal(format_args!("VMA2 device placement {e:?}")));
         output::arguments(format_args!("VMA2 avp-ctrr prepared [{base:#x},{limit:#x})\n"));
+        #[cfg(feature = "vma2-restore")]
+        devices.install_vma2_usb().unwrap_or_else(|e| output::fatal(format_args!("VMA2 USB {e:?}")));
         if let Some(aux) = placement.aux {
             let blocks = devices.install_bdif(aux).unwrap_or_else(|e| output::fatal(format_args!("BDIF {e:?}")));
             output::arguments(format_args!("VMA2 BDIF + VirtIO AUX role=2 sectors={blocks} block=512\n"));

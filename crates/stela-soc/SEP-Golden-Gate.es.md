@@ -1297,9 +1297,36 @@ El siguiente contraste es el transporte del entorno de recuperación.
 En la colección 26B131, la personalidad AppleVirtIOUSBPCITransport
 indica 106b:1a01 y 106b:1a04. AppleVirtIOUSBConfiguration requiere
 106b:1a01 y proporciona el servicio de AppleVirtIOUSBDeviceController.
-El puente VMA2 actual no presenta esa función. Que `restored_external`
-esté en ejecución no demuestra que pueda intercambiar datos con el host
-ni que se haya realizado la instalación inicial de VMA2.
+Que `restored_external` esté en ejecución no demuestra que pueda
+intercambiar datos con el host ni que se haya realizado la instalación
+inicial de VMA2.
+
+### Enumeración de USB en recuperación
+
+La variante `vma2-restore` publica 106b:1a01 en 00:03.0. El modelo
+mantiene la configuración de dos colas, el recuento de avisos y el
+reinicio del dispositivo. Todavía no hay un host conectado al otro
+extremo. No consume los descriptores ni genera respuestas sin un evento
+del host. No conecta dispositivos USB físicos.
+
+El ensayo 71 detectó `AppleVirtIOUSBDeviceController`. Los presupuestos
+de 225 y 525 millones de bloques terminaron antes de iniciar la pila USB.
+Con un presupuesto de 1650 millones, el invitado registró AppleUSBMux,
+encendió el controlador y esperó 120 segundos al host de restauración.
+Tras agotar la espera, solicitó reinicio por PSCI. No se envió ninguna
+orden de restauración. El registro final tras el reinicio del controlador
+no permite deducir si las colas estuvieron activas durante la espera.
+
+El ensayo largo 71 reprodujo la separación de 16 bytes en la cola de
+64 entradas del disco raíz (1 servicio, 0 completados). AUX completó
+11 operaciones. En el ensayo 72 se limitó también el disco raíz a cuatro
+entradas y completó sus 435 operaciones. La recuperación llegó de nuevo
+a la espera del host. Antes de reiniciar el controlador, el estado USB
+era 15 (DRIVER_OK), con ambas colas habilitadas pero sin avisos del
+invitado. Desde el ensayo 73 se contabilizan las activaciones y avisos
+de toda la ejecución incluso después de un reinicio de la función.
+Falta implementar el extremo host del enlace virtual y comprobar los
+intercambios USB. El estado DRIVER_OK por sí solo no demuestra tráfico.
 
 ## Comprobaciones pendientes
 
