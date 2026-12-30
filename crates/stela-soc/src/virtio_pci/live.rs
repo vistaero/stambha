@@ -28,8 +28,11 @@ impl Backend for Identity {
 }
 
 fn range(addr: u64, len: usize, align: u64) -> Result<Range<u64>> {
-    if len == 0 || addr % align != 0 {
-        return Err(Error::Queue);
+    if len == 0 {
+        return Err(Error::EmptyDescriptor);
+    }
+    if addr % align != 0 {
+        return Err(Error::RingAlignment);
     }
     Ok(addr..addr.checked_add(len as u64).ok_or(Error::Dma)?)
 }
@@ -61,15 +64,16 @@ impl Function {
         let n = word(&self.common, 24);
         let ring = |i, len, align| range(address(&self.common, i), len, align);
         let desc = ring(32, 16 * n as usize, 16)?;
-        let avail = ring(40, 6 + 2 * n as usize, 2)?;
-        let used = ring(48, 6 + 8 * n as usize, 4)?;
+        // No EVENT_IDX. The optional event words may belong to another ring.
+        let avail = ring(40, 4 + 2 * n as usize, 2)?;
+        let used = ring(48, 4 + 8 * n as usize, 4)?;
         if overlap(&desc, &avail) || overlap(&desc, &used) || overlap(&avail, &used) {
-            return Err(Error::Queue);
+            return Err(Error::RingOverlap);
         }
         let header = fetch::<4>(p, avail.start)?;
         let count = word(&header, 2).wrapping_sub(self.consumed);
         if count > n {
-            return Err(Error::Queue);
+            return Err(Error::QueueOverrun(count, n));
         }
         for _ in 0..count {
             let slot = u64::from(self.consumed % n);
@@ -81,7 +85,7 @@ impl Function {
             let mut buffers = alloc::vec::Vec::new();
             loop {
                 if id >= n || buffers.len() >= n as usize {
-                    return Err(Error::Queue);
+                    return Err(Error::InvalidDescriptor(id));
                 }
                 let d = fetch::<16>(p, desc.start + 16 * u64::from(id))?;
                 let flags = word(&d, 12);
@@ -90,7 +94,7 @@ impl Function {
                     return Err(Error::TransferSize(len));
                 }
                 if flags & !3 != 0 {
-                    return Err(Error::Queue);
+                    return Err(Error::DescriptorFlags(flags));
                 }
                 let buf = range(address(&d, 0), len, 1)?;
                 if [&desc, &avail, &used]
@@ -113,7 +117,7 @@ impl Function {
                         return Err(Error::TransferSize(start + len));
                     }
                     if capacity != 0 {
-                        return Err(Error::Queue);
+                        return Err(Error::DescriptorOrder);
                     }
                     request.resize(start + len, 0);
                     p.read(buf.start, &mut request[start..])

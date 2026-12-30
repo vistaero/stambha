@@ -21,6 +21,13 @@ pub enum Error {
     Access,
     State,
     Queue,
+    RingOverlap,
+    RingAlignment,
+    QueueOverrun(u16, u16),
+    InvalidDescriptor(u16),
+    DescriptorFlags(u16),
+    DescriptorOrder,
+    EmptyDescriptor,
     TransferSize(usize),
     BufferOverlap,
     Dma,
@@ -101,8 +108,9 @@ impl Function {
             region(base, mem.len(), address(&self.common, offset), size, align)
         };
         let desc = map(32, 16 * usize::from(n), 16)?;
-        let avail = map(40, 6 + 2 * usize::from(n), 2)?;
-        let used = map(48, 6 + 8 * usize::from(n), 4)?;
+        // EVENT_IDX is never offered. Only flags and idx precede the entries.
+        let avail = map(40, 4 + 2 * usize::from(n), 2)?;
+        let used = map(48, 4 + 8 * usize::from(n), 4)?;
         if overlaps(&desc, &avail) || overlaps(&desc, &used) || overlaps(&avail, &used) {
             return Err(Error::Queue);
         }

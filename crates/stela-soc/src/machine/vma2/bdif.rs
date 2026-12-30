@@ -214,7 +214,8 @@ fn vma2_aux_shares_sectors_and_has_independent_irq() {
         (bar + 24, Half, 2),
         (bar + 32, Double, 0),
         (bar + 40, Double, 64),
-        (bar + 48, Double, 128),
+        // Two available slots end at byte 72. No EVENT_IDX was negotiated.
+        (bar + 48, Double, 72),
         (bar + 28, Half, 1),
         (bar + 20, Byte, 15),
     ] {
