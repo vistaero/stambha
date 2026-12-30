@@ -22,6 +22,8 @@ pub(super) fn load(
     options: &Options,
     built: Option<&[(String, Vec<u8>)]>,
     nvram: Option<Nvram>,
+    #[cfg(feature = "vma2-boot")]
+    aux: Option<&mut (dyn stela_drivers::block::BlockDevice + 'static)>,
 ) -> GuestImage {
     // A bundle uses the firmware's framebuffer mode, else the started GPU
     // display's, else the default mode: the device tree's display geometry
@@ -102,7 +104,10 @@ pub(super) fn load(
             output::fatal("guest image does not fit guest DRAM at its load address");
         }
         #[cfg(feature = "vma2-boot")]
-        if let Some((regions, _)) = entropy_regions {
+        if let Some((regions, _, slots)) = entropy_regions {
+            if let Some(disk) = aux {
+                load_aux_nvram(host, disk, slots).unwrap_or_else(|e| output::fatal(e));
+            }
             // Same entropy source as the installed bundle. Keep all random
             // bytes out of the FAT image, its digest and the boot log.
             for (pa, size) in regions {
@@ -123,7 +128,7 @@ pub(super) fn load(
             entry: options.entry,
             x0: options.x0,
             #[cfg(feature = "vma2-boot")]
-            read_only_region: entropy_regions.map(|(_, region)| region),
+            read_only_region: entropy_regions.map(|(_, region, _)| region),
             #[cfg(not(feature = "vma2-boot"))]
             read_only_region: None,
             core_locks: stela_engine::machine::ctrr::CoreLocks::default(),
@@ -137,7 +142,36 @@ pub(super) fn load(
 }
 
 #[cfg(feature = "vma2-boot")]
-fn validate_virtual_mac(options: &Options, source: &[u8]) -> Result<([(u64, usize); 2], (u64, u64))> {
+fn load_aux_nvram(
+    host: &mut impl Host,
+    disk: &mut dyn stela_drivers::block::BlockDevice,
+    (proxy, current): (u64, u64),
+) -> Result<()> {
+    use stela_loader::vma2::{AUX_NVRAM_OFFSET, AUX_NVRAM_BYTES, aux_nvram_bank};
+    use stela_soc_data::nor::nvram;
+    let id = disk.identity();
+    if id.block_size != 512 || id.blocks != 65536 {
+        return Err(refuse!("unexpected VMA2 AUX geometry"));
+    }
+    let mut banks = alloc::vec![0; AUX_NVRAM_BYTES];
+    disk.read(AUX_NVRAM_OFFSET / 512, &mut banks)
+        .map_err(|_| refuse!("cannot read VMA2 AUX NVRAM"))?;
+    let Some((index, bank)) = aux_nvram_bank(&banks)
+        .map_err(|_| refuse!("invalid VMA2 AUX NVRAM banks"))? else {
+        output::arguments(format_args!("VMA2 AUX NVRAM blank, using initial bank\n"));
+        return Ok(());
+    };
+    if !host.write_ram(proxy, bank) || !host.write_ram(current, &index.to_le_bytes()) {
+        return Err(refuse!("VMA2 NVRAM proxy outside RAM"));
+    }
+    output::arguments(format_args!(
+        "VMA2 AUX NVRAM bank={index} generation={}\n", nvram::generation(bank)
+    ));
+    Ok(())
+}
+
+#[cfg(feature = "vma2-boot")]
+fn validate_virtual_mac(options: &Options, source: &[u8]) -> Result<([(u64, usize); 2], (u64, u64), (u64, u64))> {
     use stela_loader::{apple_device_tree::DeviceTree, boot_args};
     use stela_soc::virtio_pci::bridge::vma2::Platform;
     let slice = |address: u64, size: usize| {
@@ -208,5 +242,15 @@ fn validate_virtual_mac(options: &Options, source: &[u8]) -> Result<([(u64, usiz
         return Err(refuse!("invalid VMA2 read-only kernel layout"));
     }
     // Same (base, byte count) convention as the bundle. Include the cache.
-    Ok((regions, (tc, kc + end - tc)))
+    let slot = |name, size| {
+        let prop = dt.locate("/chosen", name)
+            .map_err(|_| refuse!("missing VMA2 NVRAM slot"))?;
+        if prop.value_bytes != size || prop.value_offset + size > tree.len() {
+            return Err(refuse!("invalid VMA2 NVRAM slot"));
+        }
+        Ok(tree_pa + prop.value_offset as u64)
+    };
+    let proxy = slot("nvram-proxy-data", stela_soc_data::nor::nvram::BANK_SIZE)?;
+    let current = slot("nvram-current-bank", 4)?;
+    Ok((regions, (tc, kc + end - tc), (proxy, current)))
 }

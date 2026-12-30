@@ -1254,6 +1254,21 @@ aparecer `no D-key present` y el kernel se detuvo en `select-boot-mode`.
 Arrancar en recuperación por sí solo no aprovisionó el sistema instalado.
 No se ejecutó una restauración ni se probaron servicios de cuenta.
 
+### Persistencia de NVRAM en la región de utilidad 2
+
+En 26B131, la región 2 comienza a 10 MiB de AUX. El firmware lee los
+dos bancos CHRP de 64 KiB anunciados al invitado antes de iniciar XNU.
+Valida las sumas de comprobación y copia el banco válido de mayor
+generación y su índice a las propiedades reservadas en el árbol. Si
+ambos están a cero conserva el banco inicial. Si hay datos pero ningún
+banco válido, detiene el arranque sin escribir en AUX.
+
+En el ensayo 67, después del arranque del RAMDisk de recuperación,
+el sistema instalado recibió el banco 0 de generación 2. Al reiniciar
+la misma capa recibió la generación 4. Persistió el aviso de AvpRtc
+y el fallo de AppleVPKeyStore por ausencia de la clave D. La entrega
+de NVRAM por sí sola no resolvió el arranque.
+
 ## Comprobaciones pendientes
 
 1. Probar la desencapsulación y el ciclo de vida de un elemento temporal del llavero desde macOS.

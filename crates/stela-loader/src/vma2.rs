@@ -14,6 +14,27 @@ pub const BLOCK: u64 = 32 << 20;
 const PAGE: u64 = 16384;
 const MAX_IMAGE: u64 = 128 << 20;
 
+/// Golden Gate VMA2 util region 2 starts at 10 MiB. Only read the
+/// two CHRP banks advertised by the staged tree, not the whole region.
+pub const AUX_NVRAM_OFFSET: u64 = 10 << 20;
+pub const AUX_NVRAM_BYTES: usize = stela_soc_data::nor::nvram::BANK_SIZE
+    * stela_soc_data::nor::nvram::BANK_COUNT as usize;
+
+/// Return the newest valid bank. A blank image uses the initial proxy,
+/// but an unrecognized nonblank store must not be silently reinitialized.
+pub fn aux_nvram_bank(bytes: &[u8]) -> Result<Option<(u32, &[u8])>> {
+    use stela_soc_data::nor::nvram;
+    require!(bytes.len() == AUX_NVRAM_BYTES, "invalid VMA2 NVRAM extent");
+    if bytes.iter().all(|&b| b == 0) {
+        return Ok(None);
+    }
+    let newest = bytes.chunks_exact(nvram::BANK_SIZE).enumerate()
+        .filter(|(_, bank)| nvram::validate(bank).is_ok())
+        .max_by_key(|(index, bank)| (nvram::generation(bank), *index))
+        .ok_or(refuse!("no valid CHRP bank in VMA2 AUX"))?;
+    Ok(Some((newest.0 as u32, newest.1)))
+}
+
 pub struct Prepared {
     /// Contiguous initial contents starting at load. Remaining RAM is untouched.
     pub image: Vec<u8>,
@@ -270,8 +291,8 @@ fn stage(
     }
     remove_recipes(&mut dt.root);
     let mut command_line = boot_command(&dt, matches!(boot, Boot::Installed))?;
-    // Raw VMA2 has no persistent NOR handoff. Supply a fresh CHRP
-    // snapshot for IONVRAM without touching the installed VM's banks.
+    // Reserve fixed-size CHRP slots. The firmware refreshes the proxy
+    // from this VM's AUX before entry if a valid bank is present.
     use stela_soc_data::nor::nvram;
     dt.set_property("/chosen", "nvram-proxy-data", nvram::empty_bank())?;
     for (name, value) in [
@@ -378,6 +399,23 @@ fn stage(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn aux_nvram_rejects_corruption_and_falls_back_to_intact_bank() {
+        use stela_soc_data::nor::nvram::{BANK_SIZE, empty_bank};
+        let mut bytes = alloc::vec![0; AUX_NVRAM_BYTES];
+        assert!(aux_nvram_bank(&bytes).unwrap().is_none());
+        assert!(aux_nvram_bank(&bytes[1..]).is_err());
+        bytes[..BANK_SIZE].copy_from_slice(&empty_bank());
+        assert_eq!(aux_nvram_bank(&bytes).unwrap().unwrap().0, 0);
+        bytes[BANK_SIZE..].copy_from_slice(&empty_bank());
+        assert_eq!(aux_nvram_bank(&bytes).unwrap().unwrap().0, 1);
+        bytes[BANK_SIZE + 20] ^= 1;
+        assert_eq!(aux_nvram_bank(&bytes).unwrap().unwrap().0, 0);
+        bytes[16] ^= 1;
+        assert!(aux_nvram_bank(&bytes).is_err());
+    }
+
     #[test]
     fn installed_boot_needs_matching_group_and_never_changes_probe_args() {
         let mut dt = DeviceTree {

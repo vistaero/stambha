@@ -1074,6 +1074,8 @@ fn run_guest(boot: Boot<'_>, mut host: OpenedHost, mut storage: Storage) -> ! {
         options,
         host.built.as_deref(),
         storage.nvram.take(),
+        #[cfg(feature = "vma2-boot")]
+        storage.aux.as_deref_mut(),
     );
     // The APs start before the board is modeled, so that the guest gets one
     // PE for each core that started.
