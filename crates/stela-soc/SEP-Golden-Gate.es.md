@@ -1328,6 +1328,27 @@ de toda la ejecución incluso después de un reinicio de la función.
 Falta implementar el extremo host del enlace virtual y comprobar los
 intercambios USB. El estado DRIVER_OK por sí solo no demuestra tráfico.
 
+### Tamaño de la cola raíz
+
+El límite de cuatro entradas funcionó en recuperación pero no en el
+sistema instalado. En los ensayos 73 y 74, con y sin SEG_MAX, la lectura
+de BaseSystem se interrumpió con error 12 después de 784 operaciones.
+El firmware 75 reserva 256 entradas para raíz (tabla de 4096 bytes) y
+cuatro para AUX. Las demás funciones conservan el valor inicial de 64.
+Se mantienen las comprobaciones de solapamiento y el máximo de 1 MiB
+por transferencia. En dos arranques de la misma capa el disco raíz
+completó 2256 y 2257 peticiones. No se repitió el error de montaje.
+Uno alcanzó `select-boot-mode` y los dos terminaron por la ausencia de
+la clave D. No está demostrado que la nueva disposición elimine todos
+los rechazos intermitentes.
+
+El ensayo 76 de recuperación con el mismo firmware terminó por
+presupuesto durante la espera del host. Completó las 435 peticiones
+raíz y 16 de AUX. El controlador USB alcanzó DRIVER_OK una vez, con
+ambas colas habilitadas y cero avisos. La próxima prueba de transporte
+debe distinguir una cola vacía de una con búferes publicados antes de
+DRIVER_OK. No asumir que cada publicación tiene un aviso asociado.
+
 ## Comprobaciones pendientes
 
 1. Probar la desencapsulación y el ciclo de vida de un elemento temporal del llavero desde macOS.

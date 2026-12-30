@@ -12,7 +12,8 @@ mod live;
 #[path = "virtio_pci/tests.rs"]
 mod tests;
 
-const MAX: u16 = 64;
+const DEFAULT_ENTRIES: u16 = 64;
+const MAX: u16 = 256;
 const BAR_SIZE: u32 = 4096;
 const READY: u8 = 15;
 
@@ -184,7 +185,7 @@ impl Function {
 
     /// Standard modern virtio PCI IDs, not vendor-specific aliases.
     pub fn new(device_type: u8) -> Result<Self> {
-        Self::with_queue_limit(device_type, MAX)
+        Self::with_queue_limit(device_type, DEFAULT_ENTRIES)
     }
 
     fn with_queue_limit(device_type: u8, queue_limit: u16) -> Result<Self> {

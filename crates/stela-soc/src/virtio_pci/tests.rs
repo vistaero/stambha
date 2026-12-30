@@ -2,7 +2,7 @@ use super::*;
 
 #[test]
 fn queue_limit_is_enforced_and_survives_reset() -> Result<()> {
-    for bad in [0, 3, 128] {
+    for bad in [0, 3, 512] {
         assert!(matches!(Function::with_queue_limit(2, bad), Err(Error::Queue)));
     }
     let mut device = Function::with_queue_limit(2, 4)?;

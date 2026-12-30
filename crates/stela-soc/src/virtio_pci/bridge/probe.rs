@@ -234,9 +234,10 @@ fn vma2_disk_queue() {
     let c = map.ecam + 0x8000;
     let bar = map.mmio + 0x8000;
     assert_eq!(bus.read(c, Word, a), Ok(0x1a00106b));
+    bus.write(c + 16, Word, map.pci_base + 0x8000, a).unwrap();
+    bus.write(c + 4, Half, 6, a).unwrap();
+    assert_eq!(bus.read(bar + 24, Half, a), Ok(256));
     for (addr, w, v) in [
-        (c + 16, Word, map.pci_base + 0x8000),
-        (c + 4, Half, 6),
         (bar + 20, Byte, 1),
         (bar + 20, Byte, 3),
         (bar + 8, Word, 0),
