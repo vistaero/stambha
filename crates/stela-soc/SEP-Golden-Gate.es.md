@@ -1590,6 +1590,21 @@ la ruta de seguridad completa falta integrar la personalización legítima
 del arranque de esta VM y su ticket con la sesión de restauración.
 El ensayo no contactó con el servicio de firma ni con el App Store.
 
+### Ensayo 95, dominio de seguridad de la placa
+
+Para preparar la imagen de restauración, vma2_inventory contrasta CHIP,
+BORD y SDOM del IM4M global con la identidad VMA2 del BuildManifest.
+Publica el dominio coincidente como entero de 32 bits en /chosen/security-domain
+y comprueba el árbol resultante. La comparación solo verifica coherencia
+de metadatos. No autentica el manifiesto ni modifica el hash de arranque.
+
+Con el mismo binario EFI del ensayo 94, 8 GiB y una capa temporal sobre
+el disco de instalación independiente, HardwareInfo incluyó SecurityDomain=1
+(target/vma2-v95/serial.log, línea 1425) y desapareció el aviso anterior.
+Se mantuvo la solicitud de personalización en seguridad completa. El paso
+update_ticket falló otra vez en las líneas 1828 a 1835 con RamrodErrorDomain/3.
+Corregir el dominio por sí solo no permite llegar a create_protected_filesystems.
+
 ## Comprobaciones pendientes
 
 1. Probar la desencapsulación y el ciclo de vida de un elemento temporal del llavero desde macOS.

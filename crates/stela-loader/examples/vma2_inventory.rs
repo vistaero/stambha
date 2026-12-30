@@ -276,6 +276,64 @@ fn string<'a>(v: &'a Value, key: &str) -> Result<&'a str> {
         .ok_or_else(|| format!("invalid {key}").into())
 }
 
+// This only checks consistency of the virtual board metadata. A global
+// manifest cannot supply a personalized boot ticket or a trusted boot hash.
+fn restore_domain(identity: &Value, ticket: &stela_loader::im4m::Manifest) -> Result<u32> {
+    let mut domain = None;
+    for (field, tag, expected) in [
+        ("ApChipID", "CHIP", Some(0xfe00)),
+        ("ApBoardID", "BORD", Some(0x20)),
+        ("ApSecurityDomain", "SDOM", None),
+    ] {
+        let text = string(identity, field)?;
+        let hex = text.strip_prefix("0x").ok_or("expected hexadecimal ID")?;
+        let n = u32::from_str_radix(hex, 16)?;
+        if expected.is_some_and(|id| id != n)
+            || ticket.property(tag) != Some(&stela_loader::im4m::Value::Integer(u64::from(n)))
+        {
+            return Err(format!("inconsistent VMA2 {field} and {tag}").into());
+        }
+        if tag == "SDOM" {
+            domain = Some(n);
+        }
+    }
+    domain.ok_or_else(|| "missing VMA2 security domain".into())
+}
+
+#[test]
+fn vma2_domain_requires_consistent_board_and_domain_metadata() {
+    use stela_loader::im4m::{Manifest, Property, Value::Integer};
+    let mut fields = plist::Dictionary::new();
+    for (name, value) in [
+        ("ApChipID", "0xFE00"),
+        ("ApBoardID", "0x20"),
+        ("ApSecurityDomain", "0x01"),
+    ] {
+        fields.insert(name.into(), Value::String(value.into()));
+    }
+    let identity = Value::Dictionary(fields);
+    let mut manifest = Manifest {
+        version: 0,
+        properties: [("CHIP", 0xfe00), ("BORD", 0x20), ("SDOM", 1)]
+            .into_iter()
+            .map(|(name, n)| Property { name: name.into(), value: Integer(n) })
+            .collect(),
+        objects: vec![],
+        sha384: String::new(),
+        digest: [0; 48],
+        signature_validated: false,
+    };
+    assert_eq!(restore_domain(&identity, &manifest).unwrap(), 1);
+    for i in 0..3 {
+        let saved = manifest.properties[i].value.clone();
+        manifest.properties[i].value = Integer(2);
+        assert!(restore_domain(&identity, &manifest).is_err());
+        manifest.properties[i].value = saved;
+    }
+    manifest.properties.pop();
+    assert!(restore_domain(&identity, &manifest).is_err());
+}
+
 fn pci_window(tree: &[u8]) -> Option<std::ops::Range<u64>> {
     let io = stela_contracts::adt::Node::root_exact(tree)?.child("arm-io")?;
     let pci = io.child("pcie")?;
@@ -502,7 +560,19 @@ fn main() -> Result<()> {
         use stela_loader::vma2;
         let manifest = field(vma2, "Manifest")?;
         let tree = ipsw.component(manifest, "RestoreDeviceTree", "dtre")?;
-        let template = DeviceTree::parse(&tree)?;
+        let mut template = DeviceTree::parse(&tree)?;
+        let ticket = ipsw.read(
+            "Firmware/Manifests/restore/macOS Customer/apticket.vma2macosap.im4m",
+            1 << 20,
+        )?;
+        let domain = restore_domain(vma2, &stela_loader::im4m::parse(&ticket)?)?;
+        if let Some(prop) = template.property("/chosen", "security-domain")
+            && !prop.placeholder && prop.value != domain.to_le_bytes()
+        {
+            return Err("VMA2 security domain conflicts with the device tree".into());
+        }
+        template.set_property("/chosen", "security-domain", domain.to_le_bytes().to_vec())?;
+        let tree = template.serialize();
         for path in ["/", "/chosen", "/chosen/manifest-properties", "/arm-io"] {
             if let Some(node) = template.node(path) {
                 for prop in &node.properties {
@@ -521,6 +591,12 @@ fn main() -> Result<()> {
             stela_loader::boot_args::decode(&raw.image[off..off + stela_loader::boot_args::BYTES])?;
         let adt = usize::try_from(args.device_tree - args.virt_base + args.phys_base - raw.load)?;
         let staged = DeviceTree::parse(&raw.image[adt..adt + args.device_tree_length as usize])?;
+        if staged.property("/chosen", "security-domain").is_none_or(|p| {
+            p.placeholder || p.value != domain.to_le_bytes()
+        }) {
+            return Err("missing staged VMA2 security domain".into());
+        }
+        println!("VMA2 security-domain={domain}");
         let map = &staged
             .property("/chosen/memory-map", "RAMDisk")
             .ok_or("missing restore disk")?
