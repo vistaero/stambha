@@ -7,6 +7,29 @@ use super::*;
 use stela_contracts::refuse;
 
 #[test]
+fn vma2_distinguishes_local_metadata_from_production_signing() {
+    let hardware = |id, production| Value::dict([
+        ("UniqueChipID", Value::Signed(id)),
+        ("SecurityDomain", Value::Integer(1)),
+        ("ProductionMode", Value::Boolean(production)),
+        ("SecurityMode", Value::Boolean(production)),
+    ]);
+    let local = hardware(42, false);
+    assert!(check_vma2_hardware(&local, 1, None).is_ok());
+    assert!(check_vma2_hardware(&hardware(0, false), 1, None).is_err());
+    assert!(check_vma2_hardware(&local, 2, None).is_err());
+    assert!(check_vma2_hardware(&local, 1, Some(42)).is_err());
+    let production = hardware(-1, true);
+    assert!(check_vma2_hardware(&production, 1, Some(42)).is_err());
+    assert!(check_vma2_hardware(&production, 1, Some(u64::MAX)).is_ok());
+    let mut missing = production;
+    if let Value::Dict(fields) = &mut missing {
+        fields.remove("SecurityMode");
+    }
+    assert!(check_vma2_hardware(&missing, 1, Some(u64::MAX)).is_err());
+}
+
+#[test]
 fn query_type_requires_service_protocol_and_success() {
     let response = |service: &str, version: u64, result: &str| Value::dict([
         ("Type", Value::from(service)),

@@ -1625,6 +1625,22 @@ El constructor root_ticket_request de stela-runtime presupone un dispositivo
 en producción con seguridad activa. No se usó para esta VM. La prueba
 sin red no permite deducir qué contestaría el servidor de Apple.
 
+### Ensayo 97, comprobación previa de HardwareInfo
+
+Antes de StartRestore, la sesión VMA2 comprueba que UniqueChipID sea
+distinto de cero y que SecurityDomain coincida con ApSecurityDomain de
+la identidad seleccionada. Si se configura el cliente de firma de
+producción, también se exige que el ECID y los modos de producción y
+seguridad declarados por el invitado coincidan con los de la solicitud.
+La comprobación no cambia los indicadores del invitado.
+
+Las imágenes preparadas en los ensayos 95 y 96 son idénticas por SHA-256.
+Golden Gate ya reservaba ocho bytes a cero para unique-chip-id. Al usar
+la imagen 95 con el firmware nuevo, este rellenó el campo y el instalador
+superó is_host_compatible. La prueba negativa con ID cero se cubrió en
+Rust, no en la VM. El ensayo 97 sin red terminó otra vez en update_ticket
+con RamrodErrorDomain/3. No se conectó el disco de uso habitual.
+
 ## Comprobaciones pendientes
 
 1. Probar la desencapsulación y el ciclo de vida de un elemento temporal del llavero desde macOS.

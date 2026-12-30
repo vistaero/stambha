@@ -27,6 +27,27 @@ pub fn validate_query_type(m: &Value) -> Result<()> {
     }
     Ok(())
 }
+/// Check the virtual platform before any erase request. A local VM ID
+/// identifies the guest, but is not evidence of production signing mode.
+fn check_vma2_hardware(hw: &Value, domain: u64, signer_ecid: Option<u64>) -> Result<()> {
+    let ecid = hw.required("UniqueChipID")?.bits()?;
+    if ecid == 0 || hw.required("SecurityDomain")?.uint()? != domain {
+        return Err(Error::Invalid("VMA2 missing chip ID or security domain mismatch"));
+    }
+    if let Some(expected) = signer_ecid {
+        // The current TSS root request is specific to production devices.
+        if expected != ecid {
+            return Err(Error::Invalid("VMA2 signing identity differs from guest"));
+        }
+        for key in ["ProductionMode", "SecurityMode"] {
+            if !hw.required(key)?.boolean()? {
+                return Err(Error::Invalid("VMA2 incompatible with production signing mode"));
+            }
+        }
+    }
+    Ok(())
+}
+
 const MAX_JOBS: usize = 16;
 const MAX_LEDGER_BYTES: usize = 16 * 1024 * 1024;
 const FILE_CHUNK: usize = 8192;
@@ -162,7 +183,15 @@ impl Session {
                 return Err(super::refuse("hardware/BuildManifest mismatch", hw));
             }
         }
-        hw.required("UniqueChipID")?.bits()?;
+        if answers.store.manifest().device_class == "vma2macosap" {
+            check_vma2_hardware(
+                hw,
+                identity.number("ApSecurityDomain")?,
+                answers.signer.as_ref().map(|signer| signer.ecid),
+            )?;
+        } else {
+            hw.required("UniqueChipID")?.bits()?;
+        }
         if let Some(diagnostic) = &answers.fdr_diagnostic {
             let manifest = answers.store.manifest();
             diagnostic.check(hw, &manifest.product_build, &manifest.model)?;
