@@ -192,13 +192,17 @@ impl<H: Host, D: Devices> Machine<H, D> {
         // independently. Only an initialized VirtualMac bank accepts them.
         if matches!(operation, ExceptionOperation::HypervisorCall { immediate: 0 })
             && self.cpu.pstate.el == 2 && !self.cpu.hcr(HCR_HCD)
-            && matches!(self.cpu.state.x[0], 0xc1000003 | 0xc1000004)
+            && matches!(self.cpu.state.x[0], 0xc1000003..=0xc1000005)
         {
             let [fid, id] = [self.cpu.state.x[0], self.cpu.state.x[1]];
-            if self.cpu.apple.pointer_keys.select_context(
-                (fid == 0xc1000003).then_some(id),
-                (fid == 0xc1000004).then_some(id),
-            ) {
+            let bank = &mut self.cpu.apple.pointer_keys;
+            let switched = match fid {
+                0xc1000003 => bank.select_context(Some(id), None),
+                0xc1000004 => bank.select_context(None, Some(id)),
+                0xc1000005 => bank.use_user_context(id, self.cpu.state.x[2]),
+                _ => unreachable!(),
+            };
+            if switched {
                 self.forget_pointer_derived();
                 self.cpu.state.x[0] = 0;
                 return self.next();

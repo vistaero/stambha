@@ -1081,6 +1081,32 @@ confirmó el mapeo de la caché compartida. Después se repitió el bloque
 0xfffffe0009ed5144 al solicitar 0xc1000005. La v54 no registraba el
 tamaño de la solicitud fallida, por lo que su tamaño exacto se desconoce.
 
+### VMA2, uso temporal de claves de usuario (26B131, v56)
+
+La pareja [ml_enable_user_jop_key y ml_disable_user_jop_key](https://github.com/apple-oss-distributions/xnu/blob/main/osfmk/arm64/machine_routines_asm.s)
+usa `VMAPPLE_PAC_SET_EL0_DIVERSIFIER_AT_EL1` con el modo en x1 y el
+selector en x2. En la ejecución VHE, la llamada desde EL2 prepara un
+banco temporal para operaciones privilegiadas con la diversificación
+solicitada. El modo 0 restaura las direcciones y los valores del banco
+del kernel. El banco permanente del proceso no cambia.
+
+La prueba del motor pasa por las cuatro llamadas de inicialización,
+consulta y cambio de selectores, y después activa y desactiva el banco
+temporal con dos selectores distintos. También comprueba la restauración
+de los punteros que utiliza el traductor. En Windows se ejecutó en una
+copia de pruebas sin los módulos exclusivos de Unix.
+
+Dos arranques de la misma UEFI con el disco de Golden Gate, el segundo
+en una capa recién creada, superaron las esperas PAC. En ambos se
+mapearon las bibliotecas de dyld y launchd informó de mount-phase-1,
+data-protection, detect-installed-roots y select-boot-mode. El último
+paso registrado fue select-boot-mode. El segundo ensayo acumuló al menos
+120 s sin salida del invitado. El número de lecturas se mantuvo en 2259.
+No se reprodujeron el rechazo DMA ni el fallo de instrucción. No hay
+evidencia suficiente para atribuir la espera a las cookies de Preboot
+o al aviso de almacenamiento borrable. El perfil VMA2 de diagnóstico
+continúa sin escritorio y no se probó ADIProvisioningEnd.
+
 ## Comprobaciones pendientes
 
 1. Probar la desencapsulación y el ciclo de vida de un elemento temporal del llavero desde macOS.

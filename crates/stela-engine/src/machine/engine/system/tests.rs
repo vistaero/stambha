@@ -366,6 +366,27 @@ fn virtual_pac_context_hvc_switches_and_restores_both_b_keys() {
         }
         m.cpu.pstate.el = 2;
     }
+    // ml_enable_user_jop_key supplies the temporary selector in x2.
+    // Restoring the kernel must also restore the native key addresses.
+    let original_storage = m.pointer_key_storage();
+    for (enabled, id) in [(1, jop), (0, jop), (1, 21), (0, jop)] {
+        m.cpu.state.x[0] = 0xc1000005;
+        m.cpu.state.x[1] = enabled;
+        m.cpu.state.x[2] = id;
+        m.system_instruction(HVC).unwrap();
+        assert_eq!(m.cpu.state.x[0], 0);
+        if enabled == 0 {
+            assert!(m.pointer_keys() == initial);
+            assert!(m.pointer_key_storage() == original_storage);
+        } else {
+            assert_eq!(m.pointer_keys() == initial_user, id == jop);
+            assert!(m.pointer_keys() != initial);
+            assert!(m.pointer_key_storage() != original_storage);
+        }
+        m.cpu.pstate.el = 0;
+        assert!(m.pointer_keys() == initial_user);
+        m.cpu.pstate.el = 2;
+    }
 }
 
 const SMC: u32 = 0xd400_0003;

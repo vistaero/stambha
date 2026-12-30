@@ -76,20 +76,21 @@ struct VirtualContext {
     rop: u64,
     diversifier: u64,
     user: [[u64; 2]; 4],
+    privileged_user: Option<[[u64; 2]; 4]>,
 }
 
 impl VirtualContext {
     // Stambha's own derivation, not a reconstruction of Apple's keys.
-    fn derive(&self, pair: usize, user: bool) -> [u64; 2] {
+    fn derive(&self, pair: usize, user: Option<u64>) -> [u64; 2] {
         use hmac::{Hmac, Mac};
         let mut mac = Hmac::<sha2::Sha256>::new_from_slice(&self.seed).unwrap();
         mac.update(b"Stambha VMA2 PAC v1");
-        mac.update(&[pair as u8, u8::from(user)]);
+        mac.update(&[pair as u8, u8::from(user.is_some())]);
         if pair == 1 || pair == 3 {
             mac.update(&self.rop.to_le_bytes());
         }
-        if user {
-            mac.update(&self.diversifier.to_le_bytes());
+        if let Some(diversifier) = user {
+            mac.update(&diversifier.to_le_bytes());
         }
         let bytes = mac.finalize().into_bytes();
         core::array::from_fn(|i| u64::from_le_bytes(bytes[i*8..i*8+8].try_into().unwrap()))
@@ -121,6 +122,7 @@ impl Bank {
             rop: 0,
             diversifier: 0,
             user: [[0; 2]; 4],
+            privileged_user: None,
         });
         bank.select_context(Some(0), Some(0));
         Ok(bank)
@@ -128,10 +130,11 @@ impl Bank {
 
     pub(crate) fn select_context(&mut self, rop: Option<u64>, diversifier: Option<u64>) -> bool {
         let Some(ctx) = self.virtual_context.as_mut() else { return false };
+        ctx.privileged_user = None;
         if let Some(id) = rop {
             ctx.rop = id;
             for pair in [1, 3] {
-                self.words[pair] = ctx.derive(pair, false);
+                self.words[pair] = ctx.derive(pair, None);
             }
         }
         if let Some(id) = diversifier {
@@ -139,7 +142,7 @@ impl Bank {
         }
         for pair in 0..4 {
             if diversifier.is_some() || pair % 2 == 1 {
-                ctx.user[pair] = ctx.derive(pair, true);
+                ctx.user[pair] = ctx.derive(pair, Some(ctx.diversifier));
             }
         }
         true
@@ -149,10 +152,27 @@ impl Bank {
         self.virtual_context.is_some()
     }
 
+    // XNU ml_enable_user_jop_key temporarily uses the caller's EL0
+    // diversifier in privileged code. Keep both permanent banks intact.
+    pub(crate) fn use_user_context(&mut self, enable: u64, id: u64) -> bool {
+        let Some(ctx) = self.virtual_context.as_mut() else { return false };
+        ctx.privileged_user = match enable {
+            0 => None,
+            1 => Some(core::array::from_fn(|pair| ctx.derive(pair, Some(id)))),
+            _ => return false,
+        };
+        true
+    }
+
+    fn selected(&self, user: bool) -> Option<&[[u64; 2]; 4]> {
+        let ctx = self.virtual_context.as_ref()?;
+        if user { Some(&ctx.user) } else { ctx.privileged_user.as_ref() }
+    }
+
     pub(crate) fn active_pairs(&self, user: bool) -> [Option<[u64; 2]>; KEY_COUNT] {
         let mut pairs = self.pairs();
-        if user && let Some(ctx) = &self.virtual_context {
-            for (dst, src) in pairs.iter_mut().zip(ctx.user) {
+        if let Some(active) = self.selected(user) {
+            for (dst, &src) in pairs.iter_mut().zip(active) {
                 *dst = Some(src);
             }
         }
@@ -160,8 +180,8 @@ impl Bank {
     }
 
     pub(crate) fn active_storage(&self, reg: Register, user: bool) -> Option<u64> {
-        if user && let Some(ctx) = &self.virtual_context && reg.pair < 4 {
-            return Some(&ctx.user[reg.pair][reg.word] as *const u64 as u64);
+        if let Some(active) = self.selected(user) && reg.pair < 4 {
+            return Some(&active[reg.pair][reg.word] as *const u64 as u64);
         }
         self.storage(reg)
     }
@@ -206,7 +226,9 @@ mod tests {
             Ok::<_, ()>(())
         }).unwrap();
         assert!(!Bank::default().select_context(Some(1), None));
+        assert!(!Bank::default().use_user_context(1, 0));
         let mut first = fresh(7);
+        assert!(!first.use_user_context(2, 0));
         let mut second = first.clone();
         let original = first.pairs();
         let user = first.active_pairs(true);
