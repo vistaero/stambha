@@ -1605,6 +1605,26 @@ Se mantuvo la solicitud de personalización en seguridad completa. El paso
 update_ticket falló otra vez en las líneas 1828 a 1835 con RamrodErrorDomain/3.
 Corregir el dominio por sí solo no permite llegar a create_protected_filesystems.
 
+### Ensayo 96, identificador local del chip virtual
+
+El ensayo 95 informó de UniqueChipID=0. Al preparar una imagen VMA2
+sin identificador ni hash de arranque se reserva un campo de ocho bytes
+junto con la serie local. El firmware usa el GUID de la partición exterior
+para obtener una etiqueta estable en el espacio local de Stela. Una copia
+que conserve el GUID comparte el identificador. No constituye una
+credencial de Apple ni se transmite a un servicio de firma.
+
+En target/vma2-v96/serial.log, línea 1423, HardwareInfo devolvió un
+identificador enmascarado cuyo sufijo coincidió con el calculado. El dominio
+siguió en 1 y los indicadores de producción y seguridad siguieron en false.
+La solicitud de manifiesto personalizado se repitió (1626 a 1627) y
+update_ticket falló con RamrodErrorDomain/3 (1829). No se alcanzó la
+creación de los sistemas de archivos protegidos.
+
+El constructor root_ticket_request de stela-runtime presupone un dispositivo
+en producción con seguridad activa. No se usó para esta VM. La prueba
+sin red no permite deducir qué contestaría el servidor de Apple.
+
 ## Comprobaciones pendientes
 
 1. Probar la desencapsulación y el ciclo de vida de un elemento temporal del llavero desde macOS.

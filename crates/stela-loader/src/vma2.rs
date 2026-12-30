@@ -30,6 +30,19 @@ pub fn disk_serial(partition: [u8; 16]) -> [u8; 32] {
     serial
 }
 
+/// Public VM identifier. The high byte marks the local Stela namespace.
+/// A clone retaining the partition GUID also retains this identifier.
+pub fn disk_chip_id(partition: [u8; 16]) -> u64 {
+    use sha2::{Digest, Sha256};
+    let digest = Sha256::new()
+        .chain_update(b"stambha/vma2/virtual-chip/v1\0")
+        .chain_update(partition)
+        .finalize();
+    let mut bytes = [0x53; 8];
+    bytes[..7].copy_from_slice(&digest[..7]);
+    u64::from_le_bytes(bytes)
+}
+
 /// Golden Gate VMA2 util region 2 starts at 10 MiB. Only read the
 /// two CHRP banks advertised by the staged tree, not the whole region.
 pub const AUX_NVRAM_OFFSET: u64 = 10 << 20;
@@ -309,6 +322,11 @@ fn stage(
     // Reserve a local serial slot without replacing an existing property.
     if dt.property("/", "serial-number").is_none() {
         dt.set_property("/", "serial-number", alloc::vec![0; 32])?;
+        if dt.property("/chosen", "unique-chip-id").is_none()
+            && dt.property("/chosen", "boot-manifest-hash").is_none_or(|p| p.value.iter().all(|&b| b == 0))
+        {
+            dt.set_property("/chosen", "unique-chip-id", alloc::vec![0; 8])?;
+        }
     }
     let mut command_line = boot_command(&dt, matches!(boot, Boot::Installed))?;
     // Reserve fixed-size CHRP slots. The firmware refreshes the proxy
@@ -419,6 +437,15 @@ fn stage(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn virtual_chip_id_is_stable_and_separate_from_the_serial() {
+        let id = disk_chip_id([1; 16]);
+        assert_eq!(id, disk_chip_id([1; 16]));
+        assert_ne!(id, disk_chip_id([2; 16]));
+        assert_eq!(id >> 56, 0x53);
+        assert_ne!(&id.to_le_bytes(), &disk_serial([1; 16])[..8]);
+    }
 
     #[test]
     fn virtual_serial_is_local_stable_and_terminated() {
