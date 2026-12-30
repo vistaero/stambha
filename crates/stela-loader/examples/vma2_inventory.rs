@@ -1,6 +1,7 @@
 //! Read-only comparison of J473 and VirtualMac boot inputs in one local IPSW.
 //! Checks member consistency with the enclosed manifest, not Apple signatures.
-//! No bundle is emitted and no guest code runs.
+//! Optional output: <IPSW> [new-image [offline-hosted-system.raw]].
+//! The installed disk is opened read-only. No guest code runs.
 use plist::Value;
 use sha2::{Digest, Sha384};
 use std::{
@@ -24,6 +25,53 @@ impl ReadAt for Disk {
         self.0.read_exact(buf)
     }
 }
+// The hosted image wraps the guest's 4K GPT in a 512-byte GPT partition.
+struct Region(Disk, u64, u64);
+impl ReadAt for Region {
+    type Error = io::Error;
+    fn len(&self) -> u64 {
+        self.2
+    }
+    fn read_at(&mut self, offset: u64, buf: &mut [u8]) -> io::Result<()> {
+        if offset
+            .checked_add(buf.len() as u64)
+            .is_none_or(|end| end > self.2)
+        {
+            return Err(io::ErrorKind::UnexpectedEof.into());
+        }
+        self.0.read_at(self.1 + offset, buf)
+    }
+}
+
+fn installed_region(path: &std::ffi::OsStr) -> Result<Region> {
+    use stela_formats::payload::gpt;
+    let file = File::open(path)?;
+    let len = file.metadata()?.len();
+    let mut disk = Disk(file, len);
+    let mut header = [0; 512];
+    disk.read_at(512, &mut header)?;
+    let info = gpt::parse_header(
+        gpt::Disk::new(512, len / 512).map_err(|e| format!("outer disk: {e:?}"))?,
+        1,
+        &header,
+    )
+    .map_err(|e| format!("outer GPT: {e:?}"))?
+    .ok_or("missing outer GPT")?;
+    let mut entries = vec![0; info.entry_array_bytes() as usize];
+    disk.read_at(info.entries_lba * 512, &mut entries)?;
+    let table = gpt::parse_entries(&info, &entries).map_err(|e| format!("outer entries: {e:?}"))?;
+    let kind = gpt::Guid::parse("0FC63DAF-8483-4772-8E79-3D69D8477DE4").unwrap();
+    let regions: Vec<_> = table
+        .partitions
+        .iter()
+        .filter(|p| p.type_guid == kind)
+        .collect();
+    let [p] = regions.as_slice() else {
+        return Err("expected one hosted disk region".into());
+    };
+    Ok(Region(disk, p.first_lba * 512, p.blocks() * 512))
+}
+
 struct Ipsw(Archive, Disk);
 impl Ipsw {
     fn read(&mut self, name: &str, limit: u64) -> Result<Vec<u8>> {
@@ -147,7 +195,10 @@ fn inspect(ipsw: &mut Ipsw, id: &Value) -> Result<()> {
         let bank = staged.property("/chosen", "nvram-proxy-data").unwrap();
         assert_eq!(bank.value, stela_soc_data::nor::nvram::empty_bank());
         assert_eq!(
-            staged.property("/chosen", "nvram-bank-size").unwrap().as_u32(),
+            staged
+                .property("/chosen", "nvram-bank-size")
+                .unwrap()
+                .as_u32(),
             Some(bank.value.len() as u32)
         );
         assert_eq!(args.phys_base, vma2::BASE);
@@ -180,15 +231,25 @@ fn inspect(ipsw: &mut Ipsw, id: &Value) -> Result<()> {
         assert_eq!(u32::from_le_bytes(header[..4].try_into()?), 1);
         let module = start + u32::from_le_bytes(header[4..].try_into()?) as usize;
         assert_eq!(start, 0);
-        assert!(boot.load + adt as u64 >= boot.kernel_pa + KernelCollection::parse(&bytes)?.image_bytes());
+        assert!(
+            boot.load + adt as u64
+                >= boot.kernel_pa + KernelCollection::parse(&bytes)?.image_bytes()
+        );
         assert!(adt + args.device_tree_length as usize <= off);
-        assert!(module >= start + 8 && module + trust.len() <= (boot.kernel_pa - boot.load) as usize);
+        assert!(
+            module >= start + 8 && module + trust.len() <= (boot.kernel_pa - boot.load) as usize
+        );
         assert!(boot.image[module..module + trust.len()] == trust);
         // Optional single-PE execution image for the hosted firmware's raw
         // boot path. Only write a new file, after the manifest checks above.
         if let Some(path) = std::env::args_os().nth(2) {
             use std::io::Write;
-            let raw = vma2::prepare(&tree, &bytes, &trust, 8 << 30, 1)?;
+            let raw = if let Some(disk) = std::env::args_os().nth(3) {
+                let mut region = installed_region(&disk)?;
+                vma2::prepare_installed(&tree, &bytes, &trust, 8 << 30, 1, &mut region)?
+            } else {
+                vma2::prepare(&tree, &bytes, &trust, 8 << 30, 1)?
+            };
             let mut file = File::options().create_new(true).write(true).open(path)?;
             file.write_all(&raw.image)?;
             file.sync_all()?;
@@ -203,12 +264,16 @@ fn inspect(ipsw: &mut Ipsw, id: &Value) -> Result<()> {
         assert_eq!(args.mem_size, 8 << 30);
         assert!(args.video.base >= boot.x0 + boot_args::BYTES as u64);
         assert_eq!(args.video.width * 4, args.video.row_bytes);
-        assert_eq!(args.video.base + args.video.height * args.video.row_bytes, args.top_of_kernel_data);
-        assert!(boot.image[(args.video.base - boot.load) as usize..].iter().all(|&b| b == 0));
         assert_eq!(
-            args.top_of_kernel_data,
-            boot.load + boot.image.len() as u64
+            args.video.base + args.video.height * args.video.row_bytes,
+            args.top_of_kernel_data
         );
+        assert!(
+            boot.image[(args.video.base - boot.load) as usize..]
+                .iter()
+                .all(|&b| b == 0)
+        );
+        assert_eq!(args.top_of_kernel_data, boot.load + boot.image.len() as u64);
         println!(
             "  staged pc={:#x} x0={:#x} ram={}",
             boot.pc, boot.x0, args.mem_size

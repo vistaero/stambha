@@ -40,12 +40,135 @@ fn region(start: u64, size: u64) -> Vec<u8> {
 }
 
 pub fn prepare(tree: &[u8], kernel: &[u8], trust: &[u8], ram: u64, cpus: u32) -> Result<Prepared> {
+    stage(DeviceTree::parse(tree)?, kernel, trust, ram, cpus, false)
+}
+
+/// Stage an installed System from the inner guest disk. The IPSW supplies
+/// the virtual board components, never a substitute for the installed seal.
+pub fn prepare_installed<R: stela_formats::payload::ReadAt>(
+    tree: &[u8],
+    kernel: &[u8],
+    trust: &[u8],
+    ram: u64,
+    cpus: u32,
+    source: &mut R,
+) -> Result<Prepared> {
+    stage(
+        installed_tree(tree, source)?,
+        kernel,
+        trust,
+        ram,
+        cpus,
+        true,
+    )
+}
+
+fn installed_tree<R: stela_formats::payload::ReadAt>(
+    tree: &[u8],
+    source: &mut R,
+) -> Result<DeviceTree> {
+    use crate::{boot_policy, im4m, installed};
+    use stela_formats::{apfs, img4, preboot};
+    let mut selected = None;
+    for (offset, _) in apfs::container_partitions(source)? {
+        let mut container = apfs::Container::open(&mut *source, offset)?;
+        if !container
+            .volumes()?
+            .iter()
+            .any(|v| v.role == apfs::volume::APFS_VOL_ROLE_SYSTEM)
+        {
+            continue;
+        }
+        if selected.is_some() {
+            return Err(refuse!("ambiguous System containers").into());
+        }
+        let (volume, set, evidence) = installed::select(&mut container, &Default::default())?;
+        let hash = evidence
+            .root_hash
+            .ok_or(refuse!("no installed root hash"))?;
+        let name = preboot::root_snapshot_name(&hash);
+        let system = container
+            .volumes()?
+            .into_iter()
+            .find(|v| {
+                v.role == apfs::volume::APFS_VOL_ROLE_SYSTEM
+                    && apfs::uuid_text(&v.volume_group).eq_ignore_ascii_case(&set.volume_group)
+            })
+            .ok_or(refuse!("missing System volume"))?;
+        let seal = system
+            .snapshot_seal(&mut container.device, &name)?
+            .ok_or(refuse!("installed root snapshot absent"))?;
+        require!(
+            hex::encode(&seal.root) == hash,
+            "root snapshot seal mismatch"
+        );
+        let object = set.object(b"isys")?.ok_or(refuse!("missing isys"))?;
+        let file = preboot::read(&mut container, &volume, object)?;
+        let parts = img4::parse(&file)?;
+        let manifest = parts.manifest.ok_or(refuse!("isys lacks a manifest"))?;
+        let parsed = im4m::parse(manifest)?;
+        let mut dt = DeviceTree::parse(tree)?;
+        boot_policy::apply_root_hash(
+            &mut dt,
+            boot_policy::SealedVolume::System,
+            Some(parts.payload),
+            Some((manifest, &parsed)),
+        )?;
+        let base = set
+            .object(b"csys")?
+            .ok_or(refuse!("missing BaseSystem root hash"))?;
+        let base_file = preboot::read(&mut container, &volume, base)?;
+        let base_parts = img4::parse(&base_file)?;
+        boot_policy::apply_root_hash(
+            &mut dt,
+            boot_policy::SealedVolume::BaseSystem,
+            Some(base_parts.payload),
+            Some((manifest, &parsed)),
+        )?;
+        boot_policy::apply_root_snapshot(&mut dt, &name)?;
+        use crate::root_selection::{self, Root};
+        root_selection::apply(
+            &mut dt,
+            &Root::System {
+                volume_group: set.volume_group,
+                boot_hash: set.boot_hash,
+            },
+        )?;
+        selected = Some(dt);
+    }
+    selected.ok_or(refuse!("missing installed System container").into())
+}
+
+fn boot_command(dt: &DeviceTree, installed: bool) -> Result<alloc::string::String> {
+    let mut command_line = alloc::string::String::from("-v serial=3");
+    if installed {
+        let group = dt
+            .property("/chosen", "apfs-preboot-uuid")
+            .and_then(|p| p.as_str())
+            .ok_or(refuse!("missing VMA2 Preboot group"))?;
+        require!(
+            crate::boot_selection::parse_uuid(group.as_bytes()).is_some()
+                && dt.property("/chosen", "boot-uuid").and_then(|p| p.as_str()) == Some(group),
+            "invalid VMA2 boot group"
+        );
+        command_line.push_str(&format!(" rd=uuid boot-uuid={group}"));
+    }
+    Ok(command_line)
+}
+
+fn stage(
+    mut dt: DeviceTree,
+    kernel: &[u8],
+    trust: &[u8],
+    ram: u64,
+    cpus: u32,
+    installed: bool,
+) -> Result<Prepared> {
     require!(
         ram.is_multiple_of(PAGE) && (1..=32).contains(&cpus),
         "invalid VMA2 RAM or CPU count"
     );
     let limit = BASE.checked_add(ram).ok_or(refuse!("VMA2 RAM overflow"))?;
-    let mut dt = DeviceTree::parse(tree)?;
     require!(
         dt.property("/", "model").and_then(|p| p.as_str()) == Some("VirtualMac2,1")
             && dt.property("/arm-io", "ranges").is_some_and(|p| p.value
@@ -107,6 +230,7 @@ pub fn prepare(tree: &[u8], kernel: &[u8], trust: &[u8], ram: u64, cpus: u32) ->
         }
     }
     remove_recipes(&mut dt.root);
+    let command_line = boot_command(&dt, installed)?;
     // Raw VMA2 has no persistent NOR handoff. Supply a fresh CHRP
     // snapshot for IONVRAM without touching the installed VM's banks.
     use stela_soc_data::nor::nvram;
@@ -167,7 +291,7 @@ pub fn prepare(tree: &[u8], kernel: &[u8], trust: &[u8], ram: u64, cpus: u32) ->
     let args = boot_args::encode(&boot_args::BootArgs {
         revision: boot_args::REVISION,
         version: boot_args::VERSION,
-        command_line: "-v serial=3".into(),
+        command_line,
         phys_base: BASE,
         virt_base: virt,
         mem_size: ram,
@@ -204,6 +328,35 @@ pub fn prepare(tree: &[u8], kernel: &[u8], trust: &[u8], ram: u64, cpus: u32) ->
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn installed_boot_needs_matching_group_and_never_changes_probe_args() {
+        let mut dt = DeviceTree {
+            root: crate::apple_device_tree::Node::named("device-tree").unwrap(),
+        };
+        dt.ensure_child("/", "chosen").unwrap();
+        assert!(boot_command(&dt, true).is_err());
+        let group = "01234567-89AB-CDEF-8123-456789ABCDEF";
+        let uuid = format!("{group}\0").into_bytes();
+        dt.set_property("/chosen", "apfs-preboot-uuid", uuid.clone())
+            .unwrap();
+        dt.set_property(
+            "/chosen",
+            "boot-uuid",
+            b"01234567-89AB-CDEF-8123-456789ABCDE0\0".to_vec(),
+        )
+        .unwrap();
+        assert!(boot_command(&dt, true).is_err());
+        dt.set_property("/chosen", "boot-uuid", uuid).unwrap();
+        assert_eq!(
+            boot_command(&dt, true).unwrap(),
+            format!("-v serial=3 rd=uuid boot-uuid={group}")
+        );
+        assert_eq!(boot_command(&dt, false).unwrap(), "-v serial=3");
+        for key in ["apfs-preboot-uuid", "boot-uuid"] {
+            dt.set_property("/chosen", key, b"bad\0".to_vec()).unwrap();
+        }
+        assert!(boot_command(&dt, true).is_err());
+    }
     #[test]
     fn regions_check_padding_and_overflow() {
         assert_eq!(end(BASE, 1, BASE + PAGE).unwrap(), BASE + PAGE);

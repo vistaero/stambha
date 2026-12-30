@@ -1008,6 +1008,38 @@ Revisar la entrega de los metadatos auténticos de Preboot por la ruta
 VMA2 en comparación con `stela-loader/src/boot_bundle.rs`. El fallo no
 demuestra que el volumen original tenga el sello dañado.
 
+### VMA2, Preboot y raíz sellada (26B131, v46 a v51)
+
+Con la VM apagada, generar el fichero de ejecución desde el IPSW de la
+misma compilación y el disco instalado de Reims. El tercer argumento
+opcional es el disco RAW exterior, abierto en modo de solo lectura.
+
+```text
+cargo run --locked -p stela-loader --example vma2_inventory -- <IPSW> <nuevo-source.bin> <system.raw>
+```
+
+Usar las direcciones emitidas y una capa de escritura con AUX sobre el
+mismo disco. Regenerar la imagen si cambia el sistema instalado. La
+selección requiere un único contenedor con volumen System. Se leen el
+grupo, la ruta de objetos, el manifiesto y los registros isys y csys de
+Preboot. Se cotejan los digest con el manifiesto y se exige el sello de
+la instantánea nombrada. Estas comprobaciones locales no certifican la
+firma de Apple. Sin el tercer argumento se conserva la prueba sin disco.
+
+La v48 montó la instantánea 524 y se detuvo en apfs_vfsops.c:2007 al
+faltar el registro de BaseSystem. Con ambos registros, la v49 y la v50
+validaron los hashes de disk3s1 y disk5s1 con ARV activo. vfs_switch_root
+terminó con error 0 y se activó el intercambio. La v51 produjo una
+imagen idéntica a la v50 tras separar la prueba de argumentos.
+
+El ensayo prolongado y el de la UEFI recompilada agotaron su presupuesto
+tras repetir el bloque de 0xfffffe0009ed45e8. La secuencia de HVC y
+espera coincide con SET_ROP_KEY_REGISTERS en
+[pac_asm.h](https://github.com/apple-oss-distributions/xnu/blob/main/osfmk/arm64/pac_asm.h).
+El servicio VMAPPLE_PAC_SET_B_KEYS (0xc1000003) aún recibe la respuesta
+de función no admitida. Falta comprobar el cambio de contexto PAC en la
+CPU virtual. No se alcanzó el escritorio ni se ejecutó ADI.
+
 ## Comprobaciones pendientes
 
 1. Probar la desencapsulación y el ciclo de vida de un elemento temporal del llavero desde macOS.
