@@ -2677,10 +2677,12 @@ version = "0.6.2"
 dependencies = [
  "anyhow",
  "hex",
+ "hmac",
  "libc",
  "miniz_oxide",
  "serde",
  "serde_json",
+ "sha2",
  "stela-compiler",
  "stela-contracts",
  "stela-crypto",

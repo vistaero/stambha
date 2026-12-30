@@ -179,14 +179,33 @@ impl<H: Host, D: Devices> Machine<H, D> {
         if matches!(operation, ExceptionOperation::HypervisorCall { immediate: 0 })
             && self.cpu.pstate.el == 2 && !self.cpu.hcr(HCR_HCD)
             && self.cpu.state.x[0] == 0xc1000000
-            && let Some(keys) = self.devices.initial_pointer_keys(self.current)
+            && let Some(mut keys) = self.devices.initial_pointer_keys(self.current)
+            && let Some([rop, jop]) = self.devices.default_pointer_ids(self.current)
+            && keys.select_context(Some(rop), Some(jop))
         {
             self.cpu.apple.pointer_keys = keys;
+            self.forget_pointer_derived();
             self.cpu.state.x[0] = 0;
             return self.next();
         }
-        // VMAPPLE_PAC_GET_DEFAULT_KEYS. XNU saves x2 and x3 as opaque
-        // per-boot selectors. The CPU key bank remains private.
+        // XNU pac_asm.h switches the ROP selector and EL0 diversifier
+        // independently. Only an initialized VirtualMac bank accepts them.
+        if matches!(operation, ExceptionOperation::HypervisorCall { immediate: 0 })
+            && self.cpu.pstate.el == 2 && !self.cpu.hcr(HCR_HCD)
+            && matches!(self.cpu.state.x[0], 0xc1000003 | 0xc1000004)
+        {
+            let [fid, id] = [self.cpu.state.x[0], self.cpu.state.x[1]];
+            if self.cpu.apple.pointer_keys.select_context(
+                (fid == 0xc1000003).then_some(id),
+                (fid == 0xc1000004).then_some(id),
+            ) {
+                self.forget_pointer_derived();
+                self.cpu.state.x[0] = 0;
+                return self.next();
+            }
+        }
+        // XNU vmapple_pac_get_default_keys saves x2 as ROP (B), x3 as
+        // JOP (EL0). The CPU key bank remains private.
         if matches!(operation, ExceptionOperation::HypervisorCall { immediate: 0 })
             && self.cpu.pstate.el == 2 && !self.cpu.hcr(HCR_HCD)
             && self.cpu.state.x[0] == 0xc1000001

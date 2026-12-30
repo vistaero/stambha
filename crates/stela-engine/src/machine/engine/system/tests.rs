@@ -292,6 +292,82 @@ const ID_AA64PFR0_EL1: Encoding = Encoding::new(3, 0, 0, 4, 0);
 const MIDR_EL1: Encoding = Encoding::new(3, 0, 0, 0, 0);
 const TLBI_VMALLE1: u32 = 0xd508_871f;
 const HVC: u32 = 0xd400_0002;
+
+#[test]
+fn virtual_pac_context_hvc_switches_and_restores_both_b_keys() {
+    use super::super::{DeviceError, Devices, Lines, tests::board};
+    use crate::machine::pointer_keys::Bank;
+
+    struct VirtualBoard;
+    impl Devices for VirtualBoard {
+        fn read(&mut self, _: usize, _: u64, _: u8, _: u64) -> Result<u64, DeviceError> {
+            Err(DeviceError::NoDevice)
+        }
+        fn write(&mut self, _: usize, _: u64, _: u8, _: u64, _: u64) -> Result<(), DeviceError> {
+            Err(DeviceError::NoDevice)
+        }
+        fn lines(&mut self, _: usize, _: u64) -> Lines {
+            Lines::default()
+        }
+        fn default_pointer_ids(&mut self, _: usize) -> Option<[u64; 2]> {
+            Some([11, 12])
+        }
+        fn initial_pointer_keys(&mut self, _: usize) -> Option<Bank> {
+            Bank::fresh(|bytes| {
+                bytes.fill(33);
+                Ok::<_, ()>(())
+            }).ok()
+        }
+    }
+
+    let mut m = board(&[], VirtualBoard, alloc::vec::Vec::new());
+    m.cpu.pstate = Pstate::reset(2);
+    m.cpu.registers.set(Register::HCR_EL2, 0, 1 << HCR_TGE | 1 << 34);
+    for fid in [0xc1000000, 0xc1000001] {
+        m.cpu.state.x[0] = fid;
+        m.system_instruction(HVC).unwrap();
+        assert_eq!(m.cpu.state.x[0], 0);
+    }
+    let rop = m.cpu.state.x[2];
+    let jop = m.cpu.state.x[3];
+    assert_eq!((rop, jop), (11, 12));
+    let initial = m.pointer_keys();
+    m.cpu.pstate.el = 0;
+    let initial_user = m.pointer_keys();
+    m.cpu.pstate.el = 2;
+    for (fid, selector) in [
+        (0xc1000003, 5),
+        (0xc1000004, 17),
+        (0xc1000003, rop),
+        (0xc1000004, jop),
+    ] {
+        m.cpu.state.x[0] = fid;
+        m.cpu.state.x[1] = selector;
+        let pc = m.cpu.pc;
+        m.system_instruction(HVC).unwrap();
+        assert_eq!(m.cpu.pc, pc + 4);
+        assert_eq!(m.cpu.state.x[0], 0);
+        assert_eq!(m.cpu.state.x[1], selector);
+        for pair in 0..5 {
+            assert_eq!(
+                m.pointer_keys()[pair] != initial[pair],
+                matches!(selector, 5 | 17) && matches!(pair, 1 | 3)
+            );
+        }
+        let host_storage = m.pointer_key_storage();
+        m.cpu.pstate.el = 0;
+        let user_storage = m.pointer_key_storage();
+        for pair in 0..5 {
+            assert_eq!(host_storage[pair] != user_storage[pair], pair < 4);
+            assert_eq!(
+                m.pointer_keys()[pair] != initial_user[pair],
+                selector != jop && pair < 4 && (selector != 5 || matches!(pair, 1 | 3))
+            );
+        }
+        m.cpu.pstate.el = 2;
+    }
+}
+
 const SMC: u32 = 0xd400_0003;
 const WFI: u32 = 0xd503_207f;
 const HCR_TVM: u64 = 1 << 26;

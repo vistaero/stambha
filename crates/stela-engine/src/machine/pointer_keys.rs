@@ -65,6 +65,35 @@ impl Register {
 pub struct Bank {
     words: [[u64; 2]; KEY_COUNT],
     known: [[bool; 2]; KEY_COUNT],
+    virtual_context: Option<VirtualContext>,
+}
+
+// Each PE gets a private copy. Only the boot seed is common to all PEs,
+// so a task can migrate without transferring key material through the guest.
+#[derive(Clone)]
+struct VirtualContext {
+    seed: [u8; 32],
+    rop: u64,
+    diversifier: u64,
+    user: [[u64; 2]; 4],
+}
+
+impl VirtualContext {
+    // Stambha's own derivation, not a reconstruction of Apple's keys.
+    fn derive(&self, pair: usize, user: bool) -> [u64; 2] {
+        use hmac::{Hmac, Mac};
+        let mut mac = Hmac::<sha2::Sha256>::new_from_slice(&self.seed).unwrap();
+        mac.update(b"Stambha VMA2 PAC v1");
+        mac.update(&[pair as u8, u8::from(user)]);
+        if pair == 1 || pair == 3 {
+            mac.update(&self.rop.to_le_bytes());
+        }
+        if user {
+            mac.update(&self.diversifier.to_le_bytes());
+        }
+        let bytes = mac.finalize().into_bytes();
+        core::array::from_fn(|i| u64::from_le_bytes(bytes[i*8..i*8+8].try_into().unwrap()))
+    }
 }
 
 impl fmt::Debug for Bank {
@@ -79,15 +108,62 @@ impl Bank {
     /// Create a complete virtual CPU bank from the host's per-boot CSPRNG.
     /// Never serialize the words into the boot image or the DeviceTree.
     pub fn fresh<E>(fill: impl FnOnce(&mut [u8]) -> Result<(), E>) -> Result<Self, E> {
-        let mut bytes = [0u8; KEY_COUNT * 16];
+        let mut bytes = [0u8; KEY_COUNT * 16 + 32];
         fill(&mut bytes)?;
         let mut bank = Self::default();
-        for (pair, chunk) in bytes.chunks_exact(16).enumerate() {
+        for (pair, chunk) in bytes[..KEY_COUNT * 16].chunks_exact(16).enumerate() {
             for (word, octets) in chunk.chunks_exact(8).enumerate() {
                 bank.write(Register { pair, word }, u64::from_le_bytes(octets.try_into().unwrap()));
             }
         }
+        bank.virtual_context = Some(VirtualContext {
+            seed: bytes[KEY_COUNT * 16..].try_into().unwrap(),
+            rop: 0,
+            diversifier: 0,
+            user: [[0; 2]; 4],
+        });
+        bank.select_context(Some(0), Some(0));
         Ok(bank)
+    }
+
+    pub(crate) fn select_context(&mut self, rop: Option<u64>, diversifier: Option<u64>) -> bool {
+        let Some(ctx) = self.virtual_context.as_mut() else { return false };
+        if let Some(id) = rop {
+            ctx.rop = id;
+            for pair in [1, 3] {
+                self.words[pair] = ctx.derive(pair, false);
+            }
+        }
+        if let Some(id) = diversifier {
+            ctx.diversifier = id;
+        }
+        for pair in 0..4 {
+            if diversifier.is_some() || pair % 2 == 1 {
+                ctx.user[pair] = ctx.derive(pair, true);
+            }
+        }
+        true
+    }
+
+    pub(crate) fn separate_user_keys(&self) -> bool {
+        self.virtual_context.is_some()
+    }
+
+    pub(crate) fn active_pairs(&self, user: bool) -> [Option<[u64; 2]>; KEY_COUNT] {
+        let mut pairs = self.pairs();
+        if user && let Some(ctx) = &self.virtual_context {
+            for (dst, src) in pairs.iter_mut().zip(ctx.user) {
+                *dst = Some(src);
+            }
+        }
+        pairs
+    }
+
+    pub(crate) fn active_storage(&self, reg: Register, user: bool) -> Option<u64> {
+        if user && let Some(ctx) = &self.virtual_context && reg.pair < 4 {
+            return Some(&ctx.user[reg.pair][reg.word] as *const u64 as u64);
+        }
+        self.storage(reg)
     }
 
     pub(crate) fn read(&self, register: Register) -> Result<u64, &'static str> {
@@ -122,6 +198,42 @@ impl Bank {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn virtual_context_is_repeatable_across_pes_and_scoped_to_one_boot() {
+        let fresh = |byte| Bank::fresh(|b| {
+            b.fill(byte);
+            Ok::<_, ()>(())
+        }).unwrap();
+        assert!(!Bank::default().select_context(Some(1), None));
+        let mut first = fresh(7);
+        let mut second = first.clone();
+        let original = first.pairs();
+        let user = first.active_pairs(true);
+        assert!(first.select_context(Some(123), None));
+        for i in 0..5 {
+            assert_eq!(first.pairs()[i] != original[i], matches!(i, 1 | 3));
+            assert_eq!(first.active_pairs(true)[i] != user[i], matches!(i, 1 | 3));
+        }
+        assert!(second.pairs() == original);
+        let kernel = first.pairs();
+        let before = first.active_pairs(true);
+        assert!(first.select_context(None, Some(99)));
+        assert!(kernel == first.pairs());
+        for i in 0..4 {
+            assert!(first.active_pairs(true)[i] != before[i]);
+            assert!(first.active_pairs(true)[i] != kernel[i]);
+            let reg = Register { pair: i, word: 0 };
+            assert_ne!(first.active_storage(reg, true), first.storage(reg));
+        }
+        second.select_context(None, Some(99));
+        second.select_context(Some(123), None);
+        assert!(first.active_pairs(true) == second.active_pairs(true));
+        assert!(first.pairs() == second.pairs());
+        first.select_context(Some(0), Some(0));
+        assert!(first.active_pairs(true) == user && first.pairs() == original);
+        assert!(fresh(8).active_pairs(true) != user);
+    }
 
     #[test]
     fn all_five_pairs_keep_unknown_halves_and_independent_ownership() {

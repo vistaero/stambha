@@ -274,6 +274,9 @@ impl<H: Host, D: Devices> Machine<H, D> {
             && start.tags.iter().any(|&tag| tag != 0))
         .then_some(([start.tags, self.pointer.tags], self.pointer.generation));
         let usable = !self.monitor_tracing
+            // A native transition can swap PAC tags but cannot rebind the
+            // backing key addresses. VMA2 changes banks at the EL0 boundary.
+            && (from.el == to.el || !self.cpu.apple.pointer_keys.separate_user_keys())
             && levels
             && plain(from)
             && plain(to)

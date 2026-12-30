@@ -47,7 +47,7 @@ impl<H: Host, D: Devices> Machine<H, D> {
         // 26A434 XNU at EL2 loads each thread's B keys there on a context
         // switch (0xfffffe000bb9bd14) for its EL0 to use.
         if self.cpu.pstate.el == 2 || self.cpu.pstate.el == 0 && self.cpu.in_host() {
-            return self.cpu.apple.pointer_keys.pairs();
+            return self.cpu.apple.pointer_keys.active_pairs(self.cpu.pstate.el == 0);
         }
         use SystemRegister as R;
         let pair = |low, high| Some([self.cpu.read(low), self.cpu.read(high)]);
@@ -419,7 +419,7 @@ impl<H: Host, D: Devices> Machine<H, D> {
                 let bank = &self.cpu.apple.pointer_keys;
                 let addr = |reg| {
                     crate::machine::pointer_keys::Register::architectural(reg)
-                        .and_then(|key| bank.storage(key))
+                        .and_then(|key| bank.active_storage(key, self.cpu.pstate.el == 0))
                         .unwrap_or(0)
                 };
                 [addr(lo), addr(hi)]

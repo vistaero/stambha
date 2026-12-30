@@ -1040,6 +1040,28 @@ El servicio VMAPPLE_PAC_SET_B_KEYS (0xc1000003) aún recibe la respuesta
 de función no admitida. Falta comprobar el cambio de contexto PAC en la
 CPU virtual. No se alcanzó el escritorio ni se ejecutó ADI.
 
+### VMA2, cambio de contexto PAC (26B131, v53)
+
+La [interfaz de XNU](https://github.com/apple-oss-distributions/xnu/blob/main/osfmk/arm64/hv_hvc.h)
+asigna 0xc1000003 a `SET_B_KEYS` y 0xc1000004 a `SET_EL0_DIVERSIFIER`.
+El motor acepta las dos llamadas por HVC 0 en EL2 con un banco virtual
+inicializado. El selector llega en x1. Se interpreta el par de selectores
+iniciales de x2 y x3 como ROP y JOP, respectivamente, según
+[vmapple_pac_get_default_keys](https://github.com/apple-oss-distributions/xnu/blob/main/osfmk/arm/machine_routines_apple.c#L201-L222).
+
+Stambha utiliza HMAC-SHA-256 con una semilla privada nueva por arranque.
+La derivación distingue instrucción y datos, A y B, usuario y kernel.
+El selector ROP cambia las dos parejas B. El diversificador de EL0 cambia
+las cuatro parejas de usuario y conserva las del kernel. APGA permanece
+independiente. Cada CPU conserva su contexto y comparte la semilla del
+arranque para que una tarea pueda migrar. Los selectores y las claves
+quedan fuera del registro de diagnóstico.
+
+El intérprete y el traductor seleccionan el mismo banco. Al cruzar entre
+EL0 y EL2 con bancos separados, el motor vuelve a enlazar las direcciones
+de las claves. Las transiciones nativas que solo actualizan etiquetas
+no bastan para cambiar esas direcciones.
+
 ## Comprobaciones pendientes
 
 1. Probar la desencapsulación y el ciclo de vida de un elemento temporal del llavero desde macOS.
