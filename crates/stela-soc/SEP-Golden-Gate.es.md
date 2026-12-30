@@ -1443,6 +1443,35 @@ recuperó 581 bytes de estado con d:0 y m:0. Ambos registraron EAN y se
 detuvieron en `operations_xart.c:2569`. La persistencia comprobada no
 resuelve la ausencia de la clave D.
 
+### Inventario de LocalPolicy y creación de la clave D
+
+Con la VM apagada, el ejemplo lee el disco alojado sin modificarlo.
+
+```powershell
+cargo run --offline --locked --target-dir target/auth-host -p stela-loader --example vma2_inventory -- --policy-probe $disco
+```
+
+El inventario enumera Preboot tanto en APFS como en iSC. Distingue
+el grupo seleccionado de otros grupos y excluye las políticas de
+recuperación del conjunto de candidatos de macOS. Una coincidencia de
+grupo y hash no verifica la firma. Los errores de lectura de APFS se
+propagan al buscar LocalPolicy para no confundirlos con una ruta ausente.
+
+En el disco de Golden Gate 26B131, Preboot de APFS contiene el grupo
+seleccionado sin directorio LocalPolicy. En iSC solo se encontró otro
+grupo con una entrada de recuperación. No se publicó ninguna política
+ajena. El ensayo 86 registró cero propiedades de manifiestos o de
+política en los nodos correspondientes del árbol entregado a XNU.
+El contador del ensayo 85 incluía por error la propiedad AAPL,phandle.
+
+En una [traza pública de instalación VMA2 con Darwin 21.1.0](https://gist.github.com/nick-botticelli/d9ded6771b514a86ad4286a854fdd457)
+se observa la creación de la clave D durante la preparación de los
+sistemas de archivos protegidos (líneas 3275 a 3291), antes de escribir
+la política de macOS (línea 4668). El orden de esa versión no prueba
+el de Golden Gate. En recuperación, el ensayo 85 esperó la petición
+del host sin ejecutar una instalación. No se ha comparado el arranque
+con y sin una política válida para la misma VM.
+
 ## Comprobaciones pendientes
 
 1. Probar la desencapsulación y el ciclo de vida de un elemento temporal del llavero desde macOS.

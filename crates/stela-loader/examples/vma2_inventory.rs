@@ -2,6 +2,7 @@
 //! Checks member consistency with the enclosed manifest, not Apple signatures.
 //! Optional output: <IPSW> [new-image [offline-hosted-system.raw | --restore-probe]].
 //! The installed disk is opened read-only. No guest code runs.
+//! Use `--policy-probe system.raw` without an IPSW to inspect both Preboots.
 use plist::Value;
 use sha2::{Digest, Sha384};
 use std::{
@@ -70,6 +71,122 @@ fn installed_region(path: &std::ffi::OsStr) -> Result<Region> {
         return Err("expected one hosted disk region".into());
     };
     Ok(Region(disk, p.first_lba * 512, p.blocks() * 512))
+}
+
+/// Inventory only: matching the installed group and next-stage hash does
+/// not authenticate a policy, nor authorize its use on a different board.
+fn policy_probe(source: &mut Region) -> Result<()> {
+    use stela_formats::{apfs, payload::gpt, preboot};
+    use stela_loader::{installed, local_policy::LocalPolicy};
+    let partitions = apfs::container_partitions(source)?;
+    let mut selected = None;
+    for &(offset, _) in &partitions {
+        let mut c = apfs::Container::open(&mut *source, offset)?;
+        if c.volumes()?
+            .iter()
+            .any(|v| v.role == apfs::volume::APFS_VOL_ROLE_SYSTEM)
+        {
+            if selected.is_some() {
+                return Err("ambiguous System containers".into());
+            }
+            let (_, set, evidence) = installed::select(&mut c, &Default::default())?;
+            println!(
+                "System selected_by_policy={}",
+                evidence
+                    .named_by
+                    .as_deref()
+                    .is_some_and(|s| s.starts_with("LocalPolicy "))
+            );
+            selected = Some((set.volume_group, set.boot_hash));
+        }
+    }
+    let (group, hash) = selected.ok_or("no installed system")?;
+    let isc = apfs::typed_partitions(source, gpt::Guid::parse(apfs::ISC_PARTITION_TYPE).unwrap())?
+        .ok_or("missing guest GPT")?;
+    println!(
+        "APFS partitions={} ISC partitions={}",
+        partitions.len(),
+        isc.len()
+    );
+    for (kind, offset) in partitions
+        .iter()
+        .map(|p| ("APFS", p.0))
+        .chain(isc.iter().map(|p| ("ISC", p.0)))
+    {
+        let mut c = apfs::Container::open(&mut *source, offset)?;
+        for volume in c.volumes()? {
+            println!(
+                "{kind} role={:#x} preboot={}",
+                volume.role,
+                volume.role == apfs::volume::APFS_VOL_ROLE_PREBOOT
+            );
+            if volume.role != apfs::volume::APFS_VOL_ROLE_PREBOOT {
+                continue;
+            }
+            // Enumerate instead of treating a failed path lookup as absence.
+            let root = volume.entries(&mut c.device, apfs::volume::ROOT_DIR_INO_NUM)?;
+            let mut matching = None;
+            let mut others = 0;
+            let mut groups = 0;
+            for dir in root.iter().filter(|d| {
+                d.kind == apfs::FileKind::Directory
+                    && stela_loader::boot_selection::parse_uuid(d.name.as_bytes()).is_some()
+            }) {
+                groups += 1;
+                let children = volume.entries(&mut c.device, dir.oid)?;
+                let policy = children
+                    .iter()
+                    .find(|e| e.name.eq_ignore_ascii_case("LocalPolicy"));
+                if dir.name.eq_ignore_ascii_case(&group) {
+                    if matching.is_some() {
+                        return Err("ambiguous Preboot volume group".into());
+                    }
+                    matching = Some((&dir.name, policy.map(|e| e.oid)));
+                } else if let Some(policy) = policy {
+                    others += 1;
+                    let entries = volume.entries(&mut c.device, policy.oid)?;
+                    let recovery = entries
+                        .iter()
+                        .filter(|e| e.name.ends_with(".recovery.img4"))
+                        .count();
+                    println!(
+                        "{kind} other_policy entries={} recovery={recovery}",
+                        entries.len()
+                    );
+                }
+            }
+            println!(
+                "{kind} groups={groups} selected={} other_policy_dirs={others}",
+                matching.is_some()
+            );
+            let Some((name, Some(oid))) = matching else {
+                println!("{kind} no LocalPolicy directory for selected group");
+                continue;
+            };
+            let entries = volume.entries(&mut c.device, oid)?;
+            let files = preboot::local_policies(&mut c, &volume, name)?;
+            println!(
+                "{kind} LocalPolicy entries={} candidates={}",
+                entries.len(),
+                files.len()
+            );
+            for (name, data) in files {
+                match LocalPolicy::parse(&name, &data) {
+                    Ok(policy) => {
+                        let same_group = policy
+                            .volume_group
+                            .map(|id| apfs::uuid_text(&id).eq_ignore_ascii_case(&group));
+                        let same_boot = policy.nsih.map(|h| h.eq_ignore_ascii_case(&hash));
+                        println!(
+                            "LocalPolicy group_match={same_group:?} boot_match={same_boot:?} signature=unchecked"
+                        );
+                    }
+                    Err(_) => println!("LocalPolicy unparsed, signature=unchecked"),
+                }
+            }
+        }
+    }
+    Ok(())
 }
 
 struct Ipsw(Archive, Disk);
@@ -344,6 +461,12 @@ fn inspect(ipsw: &mut Ipsw, id: &Value) -> Result<()> {
     Ok(())
 }
 fn main() -> Result<()> {
+    if std::env::args_os().nth(1).as_deref() == Some(std::ffi::OsStr::new("--policy-probe")) {
+        let disk = std::env::args_os()
+            .nth(2)
+            .ok_or("expected hosted system.raw")?;
+        return policy_probe(&mut installed_region(&disk)?);
+    }
     let file = File::open(std::env::args_os().nth(1).ok_or("expected an IPSW path")?)?;
     let size = file.metadata()?.len();
     let mut disk = Disk(file, size);

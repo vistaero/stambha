@@ -226,6 +226,23 @@ fn validate_virtual_mac(options: &Options, source: &[u8]) -> Result<([(u64, usiz
         "VMA2 raw validated RAM={} kernel={:#x} args={:#x}\n",
         args.mem_size, options.entry, options.x0
     ));
+    // Report only the handoff structure. A pointer is not proof of trust.
+    let rows = |path: &str| dt.node(path).map_or(0, |node| {
+        node.properties.iter().filter(|p| {
+            !matches!(p.name(), "name" | "AAPL,phandle" | "phandle")
+                && !p.placeholder && !p.value.is_empty()
+        }).count()
+    });
+    let populated = |path: &str, name: &str| dt.property(path, name)
+        .is_some_and(|p| !p.placeholder && p.value.iter().any(|&b| b != 0));
+    output::arguments(format_args!(
+        "VMA2 policy handoff: object-rows={} lpol={} asmb-rows={} boot-hash={} ramdisk={}\n",
+        rows("/chosen/boot-object-manifests"),
+        populated("/chosen/boot-object-manifests", "lpol"),
+        rows("/chosen/asmb"),
+        populated("/chosen", "boot-manifest-hash"),
+        region("RAMDisk").is_some(),
+    ));
     let mut regions = [(0, 0); 2];
     for (slot, (name, len)) in regions.iter_mut().zip([("random-seed", 256), ("cl4-entropy", 192)]) {
         let prop = dt.locate("/chosen", name).map_err(|_| refuse!("missing VMA2 entropy property"))?;
