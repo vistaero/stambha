@@ -110,6 +110,31 @@ fn harness() -> Harness {
     );
     h
 }
+#[test]
+fn preflight_resumes_without_a_second_open_or_early_erase() {
+    let (driver, mut ports) = setup();
+    let mut flight = Preflight::default();
+    assert!(flight.poll(&mut ports).is_pending());
+    ports.ready = true;
+    for _ in 0..10000 {
+        if let Poll::Ready(reply) = flight.poll(&mut ports) {
+            assert_eq!(reply.unwrap(), (0x8112, 0x24));
+            assert_eq!(flight.phase(), Phase::Ready);
+            assert_eq!(ports.opens, [PORT]);
+            let mut resumed = flight.resume(driver.answers, Route::StelaFirmwareStudy).unwrap();
+            for _ in 0..10000 {
+                assert!(resumed.poll(&mut ports).is_pending());
+                if resumed.session.phase() == Phase::Restoring {
+                    assert_eq!(ports.opens, [PORT]);
+                    return;
+                }
+            }
+            panic!("restore did not resume");
+        }
+    }
+    panic!("preflight did not finish");
+}
+
 fn restoring<R: ReadAt>(d: &mut Driver<R, u16>, h: &mut Harness) {
     for _ in 0..100 {
         assert!(d.poll(h).is_pending());

@@ -131,6 +131,7 @@ impl Platform {
                 disk: None,
                 aux: None,
                 usb: None,
+                restore_owner: false,
                 pending: false,
             }),
             &[
@@ -148,14 +149,16 @@ pub struct Host {
     disk: Option<Disk>,
     aux: Option<Disk>,
     usb: Option<usb::Usb>,
+    restore_owner: bool,
     pending: bool,
 }
 impl Host {
-    pub(crate) fn attach_usb(&mut self) -> Result<()> {
+    pub(crate) fn attach_usb(&mut self, restore: bool) -> Result<()> {
         if self.usb.is_some() {
             return Err(Error::State);
         }
         self.usb = Some(usb::Usb::new()?);
+        self.restore_owner = restore;
         Ok(())
     }
 
@@ -183,8 +186,11 @@ impl Host {
         self.usb.as_mut().is_some_and(|usb| usb.enumerate())
     }
 
-    pub(crate) fn take_usb_query_reply(&mut self) -> Option<alloc::vec::Vec<u8>> {
-        self.usb.as_mut()?.take_query_reply()
+    pub(crate) fn usb_session(&mut self, restore: bool) -> Option<&mut crate::usb::session::Session> {
+        if self.restore_owner != restore {
+            return None;
+        }
+        self.usb.as_mut()?.session()
     }
 
     pub(crate) fn usb_progress(&self) -> Option<(&'static str, [u64; 3])> {

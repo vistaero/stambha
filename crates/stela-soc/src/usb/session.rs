@@ -218,14 +218,9 @@ impl Session {
         Ok(moved || submitted)
     }
     /// VMApple supplies whole bulk transfers, without the DWC3 token layer.
-    /// Keep the diagnostic on the same mux and framed QueryType path.
     #[cfg(feature = "vma2-pcie")]
-    pub(crate) fn advance_virtual_probe(&mut self, input: Option<&[u8]>) -> Result<bool> {
-        if let Some(bytes) = input {
-            self.mux.receive(bytes)?;
-        }
-        self.advance_probe()?;
-        Ok(self.probe.is_none())
+    pub(crate) fn virtual_input(&mut self, bytes: &[u8]) -> Result<()> {
+        self.mux.receive(bytes)
     }
 
     #[cfg(feature = "vma2-pcie")]

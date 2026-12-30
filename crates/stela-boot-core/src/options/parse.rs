@@ -258,7 +258,14 @@ impl ParseState<'_> {
                 }
                 options.display_size = Some((width, height));
             }
+            "--restore-study" | "--vma2-erase" if options.restore => {
+                return Err(Error::Constraint(Constraint::RestoreConfiguration));
+            }
             "--restore-study" => options.restore = true,
+            "--vma2-erase" => {
+                options.restore = true;
+                options.vma2_erase = true;
+            }
             "--restore-source" => {
                 let target = value()
                     .ok_or(Error::MissingRestoreSource)?

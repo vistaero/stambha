@@ -37,6 +37,67 @@ impl<P: Ports> ByteStream for Stream<'_, P> {
         self.ports.write(self.handle, b)
     }
 }
+/// Negotiate on the actual control stream before attaching an install source.
+/// Only resume() may hand the live stream to a driver that sends StartRestore.
+pub struct Preflight<H> {
+    session: Session,
+    frame: Framed,
+    handle: Option<H>,
+}
+
+impl<H: Copy + Eq> Default for Preflight<H> {
+    fn default() -> Self {
+        Self {
+            session: Session::new(),
+            frame: Framed::new(Endian::Big, Limits::default()),
+            handle: None,
+        }
+    }
+}
+
+impl<H: Copy + Eq> Preflight<H> {
+    pub fn phase(&self) -> Phase {
+        self.session.phase()
+    }
+
+    pub fn poll(&mut self, ports: &mut impl Ports<Handle = H>) -> Poll<Result<(u64, u64)>> {
+        use core::task::ready;
+        if self.handle.is_none() {
+            self.handle = Some(ready!(ports.open(PORT))?);
+            self.frame.queue(&self.session.query_type()?, false)?;
+        }
+        let mut stream = Stream { ports, handle: self.handle.unwrap() };
+        if self.frame.sending() {
+            ready!(self.frame.poll_send(&mut stream))?;
+        }
+        let message = ready!(self.frame.poll_receive(&mut stream))?;
+        match self.session.receive_query(&message)? {
+            Action::None => {
+                self.frame.queue(&self.session.query_value("HardwareInfo")?, false)?;
+                Poll::Pending
+            }
+            Action::Event(hw) => {
+                hw.required("UniqueChipID")?.bits()?;
+                Poll::Ready(Ok((hw.required("ChipID")?.uint()?, hw.required("BoardID")?.uint()?)))
+            }
+            _ => Poll::Ready(Err(Error::Invalid("unexpected restore handshake"))),
+        }
+    }
+
+    pub fn resume<R: ReadAt>(self, answers: Answers<R>, route: Route) -> Result<Driver<R, H>> {
+        if self.session.phase() != Phase::Ready || self.handle.is_none() {
+            return Err(Error::Invalid("incomplete restore handshake"));
+        }
+        let mut driver = Driver::new(answers, route)?;
+        driver.session = self.session;
+        driver.control = self.handle;
+        driver.frame = self.frame;
+        driver.handshake = Handshake::Started;
+        driver.starting = true;
+        Ok(driver)
+    }
+}
+
 struct Transfer<H> {
     job: Box<Job>,
     handle: Option<H>,

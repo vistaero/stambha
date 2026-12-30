@@ -1533,6 +1533,63 @@ y 30/30 de AUX. AppleVPKeyStore guardó d:0 y m:0. Durante select-boot-mode
 se repitió el fallo al derivar M de D. La ausencia del manifiesto de
 política local también aparece en el registro, sin demostrar causalidad.
 
+### Ensayo 93, negociación en un disco independiente
+
+El controlador VirtIO entrega las transferencias al mismo cliente USB que
+implementa Ports en stela-runtime. La consulta de diagnóstico usa Framed,
+conserva el canal entre QueryType y QueryValue y solo publica ChipID y
+BoardID. La restauración y el diagnóstico tienen acceso excluyente a la
+sesión. Una prueba con lecturas parciales verifica que se puede continuar
+con el mismo canal al adjuntar el inventario.
+
+Con 8 GiB de RAM invitada y un disco vacío sin padre, Golden Gate 26B131
+respondió con chip 0xfe00 y placa 0x20, los de VirtualMac2,1 en la identidad
+59 del IPSW local. El aviso sobre security-domain precedió a la respuesta
+válida. El ensayo terminó al alcanzar su presupuesto tras 7/7 operaciones
+de disco y 17/17 de AUX.
+
+### Preparación de una restauración VMA2 aislada
+
+1. Crear un destino nuevo con `vma2_aux.py --blank-gib 80 system.qcow2 --init-ean`.
+   Omitir el disco base y cualquier AUX existente. Conservar ambos GUID
+   generados. Comprobar la ausencia de backing file y que la partición
+   raíz esté vacía antes de arrancar.
+2. Ejecutar `vma2_source.py imagen.ipsw directorio-nuevo`. El script copia
+   el IPSW a una partición GPT y genera payload.json y blocks.bin. Montar
+   ipsw.raw en solo lectura con serial STELAIPSW. Los dos archivos de
+   inventario van juntos en el volumen EFI. No se descargan claves ni se
+   añaden respuestas AEA al inventario.
+3. La compilación vma2-restore sin argumentos de instalación solo consulta
+   el servicio. **--vma2-erase borra el destino seleccionado**. Usarlo solo
+   con el disco independiente, su AUX, --restore-source y --restore-identity
+   emitidos por el script y --restore-manifest apuntando a payload.json.
+   El firmware verifica el perfil y los hashes del inventario. La separación
+   de identificadores no demuestra que un destino esté vacío.
+
+### Ensayo 94, StartRestore y rechazo de RootTicket
+
+Se verificaron los 25 595 954 706 bytes de la copia del IPSW 26B131
+contra el SHA-256 del archivo local. La VM sin red abrió la identidad 59
+con hashes por bloque y negoció el protocolo 15. El controlador de
+restauración usó directamente el cliente USB virtual. El instalador entró
+en RESTORED y superó is_host_compatible.
+
+En target/vma2-v94/serial.log, líneas 1627 a 1628, el invitado eligió
+seguridad completa y solicitó un manifiesto personalizado. La sesión local
+sin servicio de firma respondió a RecoveryOSRootTicketData y RootTicket
+con el ticket global del IPSW. Su longitud de 4273 bytes y SHA-384
+coinciden con el ticket de macOS Customer de vma2macosap. El primer paso
+terminó con éxito (1702). En el segundo, el hash de arranque en el árbol
+era cero y ramrod_ticket_update_verify devolvió RamrodErrorDomain/3
+(1823 a 1828). El invitado comunicó un estado final de error (1976).
+
+No se ejecutó create_protected_filesystems. La raíz siguió vacía al
+compararla con una imagen de ceros tras la prueba. Este resultado no
+demuestra qué papel tiene LocalPolicy en la creación de D. Para probar
+la ruta de seguridad completa falta integrar la personalización legítima
+del arranque de esta VM y su ticket con la sesión de restauración.
+El ensayo no contactó con el servicio de firma ni con el App Store.
+
 ## Comprobaciones pendientes
 
 1. Probar la desencapsulación y el ciclo de vida de un elemento temporal del llavero desde macOS.

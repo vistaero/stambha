@@ -507,6 +507,10 @@ fn open_host(
     // that partition's tail (`pc::machine_state`): one device, split below.
     let state_in_storage = options.nor.is_some() && options.nor == options.storage;
     if options.vma2_aux.is_some() {
+        #[cfg(not(feature = "vma2-restore"))]
+        if options.vma2_erase {
+            output::fatal("VMA2 erase requires vma2-restore");
+        }
         #[cfg(not(feature = "vma2-boot"))]
         output::fatal("BDIF needs vma2-boot");
         #[cfg(feature = "vma2-boot")]
@@ -1519,7 +1523,7 @@ fn run_guest(boot: Boot<'_>, mut host: OpenedHost, mut storage: Storage) -> ! {
         prepare_restore(
             boot,
             source,
-            restore_usb.unwrap(),
+            restore_usb,
             tree,
             &host_network,
             fdr_device.take(),
@@ -2164,7 +2168,7 @@ fn place_devices(
             .unwrap_or_else(|e| output::fatal(format_args!("VMA2 device placement {e:?}")));
         output::arguments(format_args!("VMA2 avp-ctrr prepared [{base:#x},{limit:#x})\n"));
         #[cfg(feature = "vma2-restore")]
-        devices.install_vma2_usb().unwrap_or_else(|e| output::fatal(format_args!("VMA2 USB {e:?}")));
+        devices.install_vma2_usb_for(options.vma2_erase).unwrap_or_else(|e| output::fatal(format_args!("VMA2 USB {e:?}")));
         if let Some(aux) = placement.aux {
             let blocks = devices.install_bdif(aux).unwrap_or_else(|e| output::fatal(format_args!("BDIF {e:?}")));
             output::arguments(format_args!("VMA2 BDIF + VirtIO AUX role=2 sectors={blocks} block=512\n"));
@@ -2818,7 +2822,7 @@ fn signing_transport(
 fn prepare_restore(
     boot: Boot<'_>,
     source: restore::Source,
-    usb: stela_soc::machine::UsbId,
+    usb: Option<stela_soc::machine::UsbId>,
     tree: Option<&[u8]>,
     host_network: &Option<Result<network::Shared>>,
     fdr_storage: Option<alloc::boxed::Box<dyn stela_drivers::block::BlockDevice>>,
@@ -2891,9 +2895,13 @@ fn prepare_restore(
         (Some(_), false, true) => restore::Mode::DevelopmentInstall,
         (Some(_), false, false) => restore::Mode::Install,
         (Some(_), true, false) => restore::Mode::Update,
+        (None, _, false) if options.vma2_erase => restore::Mode::Install,
         (None, _, false) => restore::Mode::Study,
         _ => unreachable!("validated restore-mode combination"),
     };
+    if usb.is_none() != options.vma2_erase {
+        output::fatal("restore USB transport does not match the selected platform");
+    }
     let experiment = restore::Experiment::new(
         source,
         usb,

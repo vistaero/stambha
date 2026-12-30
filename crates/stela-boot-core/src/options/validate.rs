@@ -5,8 +5,16 @@ pub(super) fn system(options: &System) -> Result<(), Error> {
     if options.vma2_init_ean && options.vma2_aux.is_none() {
         return Err(Error::Vma2Aux);
     }
+    if options.vma2_erase && (!options.restore || options.vma2_aux.is_none()
+        || options.vma2_init_ean || options.restore_manifest_path.is_none()
+        || options.restore_source.as_ref().is_none_or(|src| src.partition.is_zero()
+            || options.storage.iter().chain(options.vma2_aux.iter())
+                .any(|target| target.partition == src.partition || target.serial == src.serial)))
+    {
+        return Err(Error::Vma2Aux);
+    }
     if let Some(aux) = &options.vma2_aux
-        && (options.bundle || options.nor.is_some() || options.restore_source.is_some()
+        && (options.bundle || options.nor.is_some() || (options.restore_source.is_some() && !options.vma2_erase)
             || aux.partition.is_zero()
             || options.storage.as_ref().is_none_or(|root| root.partition == aux.partition))
     {
@@ -80,7 +88,7 @@ fn restore(options: &System) -> Result<(), Error> {
         || options.restore_manifest
         || options.restore_identity.is_some();
     if options.restore
-        && (!options.bundle
+        && ((!options.bundle && !options.vma2_erase)
             || options.preboot.is_some()
             || options.storage.is_none()
             || options.restore_source.is_none()

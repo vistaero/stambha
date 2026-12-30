@@ -2,6 +2,7 @@
 
 The raw parent must stay offline and unchanged while the overlay is in use.
 Pass a previously exported AUX image to carry its state to a fresh overlay.
+With --blank-gib omit the base. Both root and AUX are new and independent.
 """
 import argparse
 import struct
@@ -28,16 +29,42 @@ def initialize_ean(aux):
     return aux[:EAN_OFFSET] + header + aux[EAN_OFFSET + len(header):]
 
 
+def blank_gpt(gib):
+    if not 32 <= gib <= 1024:
+        raise ValueError("expected 32 to 1024 GiB")
+    old = (gib << 21) + 2048
+    mbr, header, table = bytearray(512), bytearray(512), bytearray(16384)
+    mbr[510:] = b"\x55\xaa"
+    mbr[450] = 0xee
+    struct.pack_into("<II", mbr, 454, 1, old-1)
+    root = uuid.uuid4()
+    struct.pack_into("<16s16sQQQ72s", table, 0,
+                     uuid.UUID("9280bf53-d1a5-47ec-bd32-65d34262ee84").bytes_le,
+                     root.bytes_le, 2048, old-34, 0, "Stambha root".encode("utf-16le"))
+    struct.pack_into("<8sIIIIQQQQ16sQIII", header, 0, b"EFI PART", 65536,
+                     92, 0, 0, 1, old-1, 34, old-34, uuid.uuid4().bytes_le,
+                     2, 128, 128, zlib.crc32(table))
+    struct.pack_into("<I", header, 16, zlib.crc32(header[:92]))
+    return old * 512, mbr, header, table, root
+
+
 def build(args):
-    base = args.base.resolve(strict=True)
+    if (args.base is None) == (args.blank_gib is None):
+        raise ValueError("supply either a base or --blank-gib")
+    base = args.base.resolve(strict=True) if args.base else None
     dest = args.overlay.absolute()
     if dest.exists() or dest.is_symlink() or dest.suffix != ".qcow2":
         raise ValueError("expected a new qcow2 file")
     if args.aux and args.aux.stat().st_size != 32 << 20:
         raise ValueError("expected a 32 MiB auxiliary image")
-    size = base.stat().st_size
-    with base.open("rb") as f:
-        mbr, header, table = (bytearray(f.read(n)) for n in (512, 512, 16384))
+    if base:
+        size = base.stat().st_size
+        with base.open("rb") as f:
+            mbr, header, table = (bytearray(f.read(n)) for n in (512, 512, 16384))
+    else:
+        if args.aux:
+            raise ValueError("blank disks require a fresh AUX")
+        size, mbr, header, table, root = blank_gpt(args.blank_gib)
     old = size // 512
     if (size % (1 << 20) or header[:8] != b"EFI PART" or mbr[450] != 0xee
             or struct.unpack_from("<I", header, 12)[0] != 92
@@ -69,7 +96,8 @@ def build(args):
     with tempfile.TemporaryDirectory(dir=dest.parent) as tmp:
         work = Path(tmp)
         disk = work / "disk.qcow2"
-        subprocess.run([args.img, "create", "-f", "qcow2", "-F", "raw", "-b", base,
+        backing = ["-F", "raw", "-b", base] if base else []
+        subprocess.run([args.img, "create", "-f", "qcow2", *backing,
                         disk, str(total*512)], check=True)
         regions = [("head", 0, mbr+gpt(True)+table),
                                 ("tail", (total-33)*512, table+gpt(False)),
@@ -85,17 +113,23 @@ def build(args):
                     "file.file.driver=file,file.file.filename=disk.qcow2")
             subprocess.run([args.img, "convert", "-n", "-S", "0", "-f", "raw",
                             "--target-image-opts", name, opts], cwd=work, check=True)
-            subprocess.run([args.img, "compare", "-s", "--image-opts",
+            # A standalone qcow2 can represent zero-filled AUX blocks as
+            # holes. Compare their contents without requiring raw allocation.
+            strict = ["-s"] if base else []
+            subprocess.run([args.img, "compare", *strict, "--image-opts",
                             f"driver=raw,file.driver=file,file.filename={name}", opts],
                            cwd=work, check=True)
         subprocess.run([args.img, "check", "-f", "qcow2", disk], check=True)
         disk.rename(dest)
+    if not base:
+        print(f"--storage STELAANS:{root}")
     print(f"--vma2-aux STELAANS:{aux_id}  AUX first sector {old}")
 
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("base", type=Path)
+    parser.add_argument("base", type=Path, nargs="?")
+    parser.add_argument("--blank-gib", type=int)
     parser.add_argument("overlay", type=Path)
     parser.add_argument("--img", default="qemu-img")
     parser.add_argument("--aux", type=Path)

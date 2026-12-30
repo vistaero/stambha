@@ -25,7 +25,6 @@ enum Enumeration {
     WaitSelect,
     NoMux,
     Complete,
-    Reply,
     ProtocolError,
     Unexpected,
     Failed,
@@ -59,7 +58,6 @@ struct Probe {
     pending: Option<alloc::vec::Vec<u8>>,
     reading: bool,
     writing: bool,
-    replied: bool,
 }
 
 impl Probe {
@@ -69,7 +67,6 @@ impl Probe {
             pending: None,
             reading: false,
             writing: false,
-            replied: false,
         }
     }
 }
@@ -117,16 +114,11 @@ impl Usb {
         true
     }
 
-    pub fn take_query_reply(&mut self) -> Option<alloc::vec::Vec<u8>> {
-        let probe = self.probe.as_mut()?;
-        if probe.replied {
-            while let Some(log) = probe.session.take_log() {
-                if let crate::usb::session::Log::QueryTypeReply(bytes) = log {
-                    return Some(bytes);
-                }
-            }
+    pub fn session(&mut self) -> Option<&mut crate::usb::session::Session> {
+        if self.enumeration != Enumeration::Complete {
+            return None;
         }
-        None
+        Some(&mut self.probe.as_mut()?.session)
     }
 
     pub fn progress(&self) -> (&'static str, [u64; 3]) {
@@ -145,7 +137,6 @@ impl Usb {
             Complete if self.probe.as_ref().is_some_and(|p|
                 p.session.mux_state() == crate::usb::mux::State::Active) => "mux-active",
             Complete => "mux-configured",
-            Reply => "query-type-reply",
             ProtocolError => "mux-protocol-error",
             Unexpected => "unexpected-response",
             Failed => "dma-error",
@@ -200,9 +191,7 @@ impl Usb {
                             }
                         }
                         (WaitSelect, [1, 0]) => {
-                            let mut probe = alloc::boxed::Box::new(Probe::new());
-                            probe.session.query_type().map_err(|_| Error::State)?;
-                            self.probe = Some(probe);
+                            self.probe = Some(alloc::boxed::Box::new(Probe::new()));
                             Complete
                         }
                         _ => Unexpected,
@@ -239,12 +228,9 @@ impl Usb {
                 }
             }
         }
-        if !probe.replied {
-            let Ok(done) = probe.session.advance_virtual_probe(input) else {
-                self.enumeration = Enumeration::ProtocolError;
-                return Ok(());
-            };
-            probe.replied = done;
+        if let Some(bytes) = input && probe.session.virtual_input(bytes).is_err() {
+            self.enumeration = Enumeration::ProtocolError;
+            return Ok(());
         }
         if !probe.writing {
             if probe.pending.is_none() {
@@ -261,12 +247,9 @@ impl Usb {
                     probe.pending = None;
                     probe.writing = true;
                 }
-            } else if probe.replied {
-                self.enumeration = Enumeration::Reply;
-                return Ok(());
             }
         }
-        if !probe.reading && !probe.replied {
+        if !probe.reading {
             let mut request = [0, 0, 0, 0, ep.input, 1];
             request[..4].copy_from_slice(&(crate::usb::mux::MAX_FRAME as u32).to_le_bytes());
             probe.reading = self.receive(port, &request)?;

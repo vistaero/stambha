@@ -1,6 +1,26 @@
 use super::*;
 
 #[test]
+fn vma2_erase_requires_distinct_source_and_explicit_opt_in() {
+    let aux = "STELAANS:77777777-1111-2222-3333-444444444444";
+    let src = "STELAIPSW:88888888-1111-2222-3333-444444444444";
+    let line = format!("--system --storage {DISK} --vma2-aux {aux} --vma2-erase --restore-source {src} --restore-manifest payload.json --restore-identity 59");
+    assert!(round_trip(&line).vma2_erase);
+    for bad in [
+        line.replace("--vma2-erase", "--restore-study"),
+        line.replace("--vma2-erase", ""),
+        line.replace(src, DISK),
+        line.replace(src, aux),
+        line.replace("STELAIPSW:", "STELAANS:"),
+        line.replace("88888888", "77777777"),
+        format!("{line} --restore-study"),
+        format!("{line} --vma2-init-ean"),
+    ] {
+        assert!(System::parse(&bad).is_err(), "{bad}");
+    }
+}
+
+#[test]
 fn vma2_aux_requires_a_separate_partition() {
     let aux = "STELAANS:77777777-1111-2222-3333-444444444444";
     let line = format!("--system --storage {DISK} --vma2-aux {aux}");

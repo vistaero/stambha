@@ -1050,6 +1050,8 @@ pub(super) fn run<H: Host>(
     mut execute: impl FnMut(&mut Machine<H, parallel::Board>, u64) -> Stop,
 ) -> Stop {
     let mut heartbeat = Heartbeat::new(machine, host::rdtsc());
+    #[cfg(feature = "vma2-restore")]
+    let mut preflight = Some(stela_runtime::restore::driver::Preflight::default());
     // The first run of the boot starts both counts; a later one keeps them.
     let began = heartbeat.beat.at.max(1);
     let _ = IDENT_AT.compare_exchange(0, began, Ordering::Relaxed, Ordering::Relaxed);
@@ -1100,6 +1102,25 @@ pub(super) fn run<H: Host>(
             if let Some(drained) = drained {
                 drained_at = service_now;
                 report_drained(machine, drained, boot_progress, service_now, tsc_hz);
+                #[cfg(feature = "vma2-restore")]
+                if let Some(driver) = preflight.as_mut() {
+                    let phase = driver.phase();
+                    let result = machine.devices.with(|d| {
+                        d.vma2_usb_client(false).map(|mut ports| driver.poll(&mut ports))
+                    });
+                    if phase != driver.phase() {
+                        output::arguments(format_args!("VMA2 restore phase={:?}\n", driver.phase()));
+                    }
+                    if let Some(core::task::Poll::Ready(result)) = result {
+                        match result {
+                            Ok((chip, board)) => output::arguments(format_args!(
+                                "VMA2 restore HardwareInfo chip={chip:#x} board={board:#x}\n"
+                            )),
+                            Err(_) => output::arguments(format_args!("VMA2 restore failed in {phase:?}\n")),
+                        }
+                        preflight = None;
+                    }
+                }
             }
             service.parts.lap(ServiceParts::REPORTS, host::rdtsc());
             // A wait the limit or the host's inputs ended goes on like a slice.

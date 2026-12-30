@@ -273,20 +273,33 @@ impl Session {
         })
     }
     fn receive_inner<R: ReadAt>(&mut self, m: &Value, answers: &mut Answers<R>) -> Result<Action> {
+        if matches!(self.phase, Phase::QueryType | Phase::QueryValue) {
+            return self.receive_query(m);
+        }
         if matches!(
             self.phase,
             Phase::Failed | Phase::Complete | Phase::FinalAck | Phase::New | Phase::Starting
         ) {
             return Err(Error::Invalid("message out of session phase"));
         }
+        let size = self.record(m)?;
+        self.receive_restore(m, answers, size)
+    }
+
+    fn record(&mut self, m: &Value) -> Result<usize> {
         let size = super::plist::encode_binary(m, Limits::default())?.len();
         if size > MAX_LEDGER_BYTES - self.ledger_bytes {
             return Err(Error::Limit("session ledger; persist before exhaustion"));
         }
         self.ledger.push(m.clone());
         self.ledger_bytes += size;
+        Ok(size)
+    }
+
+    pub(super) fn receive_query(&mut self, m: &Value) -> Result<Action> {
+        self.record(m)?;
         if self.phase == Phase::QueryType {
-            validate_query_type(&m)?;
+            validate_query_type(m)?;
             self.phase = Phase::Ready;
             return Ok(Action::None);
         }
@@ -303,6 +316,10 @@ impl Session {
             self.phase = Phase::Ready;
             return Ok(Action::Event(value));
         }
+        Err(Error::Invalid("unexpected query reply"))
+    }
+
+    fn receive_restore<R: ReadAt>(&mut self, m: &Value, answers: &mut Answers<R>, size: usize) -> Result<Action> {
         if self.phase != Phase::Restoring {
             return Err(Error::Invalid("unsolicited message before StartRestore"));
         }

@@ -1536,17 +1536,6 @@ fn finish<H: Host>(
         if let Some(stats) = machine.devices.with(|d| d.vma2_usb_stats()) {
             output::arguments(format_args!("VMA2 USB status/queues/activations/kicks/cfg-rw={stats:?}\n"));
         }
-        #[cfg(feature = "vma2-restore")]
-        if let Some(bytes) = machine.devices.with(|d| d.take_vma2_query_reply()) {
-            use stela_runtime::restore::{plist, session};
-            let limits = plist::Limits { bytes: 65536, nodes: 256, depth: 8 };
-            let status = match plist::decode(&bytes, limits) {
-                Err(_) => "invalid-plist",
-                Ok(m) if session::validate_query_type(&m).is_ok() => "restored-v15-success",
-                Ok(_) => "unsupported-reply",
-            };
-            output::arguments(format_args!("VMA2 USB QueryType bytes={} status={status}\n", bytes.len()));
-        }
         if let Some((phase, response)) = machine.devices.with(|d| d.vma2_usb_progress()) {
             output::arguments(format_args!("VMA2 USB phase={phase} response-size/header={response:?}\n"));
         }

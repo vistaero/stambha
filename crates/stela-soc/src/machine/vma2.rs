@@ -36,9 +36,13 @@ pub(super) struct Board {
 
 impl AppleDevices {
     pub fn install_vma2_usb(&mut self) -> Result<(), MapError> {
+        self.install_vma2_usb_for(false)
+    }
+
+    pub fn install_vma2_usb_for(&mut self, restore: bool) -> Result<(), MapError> {
         let pci = self.vma2.as_ref().ok_or(MapError::UnknownDevice)?.pci;
         self.bus.device_mut::<Host>(pci).ok_or(MapError::UnknownDevice)?
-            .attach_usb().map_err(|_| MapError::InvalidSharedView)
+            .attach_usb(restore).map_err(|_| MapError::InvalidSharedView)
     }
 
     /// Deliver one complete controller frame supplied by a host transport.
@@ -83,8 +87,9 @@ impl AppleDevices {
             .is_some_and(|pci| pci.enumerate_usb())
     }
 
-    pub fn take_vma2_query_reply(&mut self) -> Option<alloc::vec::Vec<u8>> {
-        self.bus.device_mut::<Host>(self.vma2.as_ref()?.pci)?.take_usb_query_reply()
+    pub fn vma2_usb_client(&mut self, restore: bool) -> Option<UsbClient<'_>> {
+        let host = self.bus.device_mut::<Host>(self.vma2.as_ref()?.pci)?;
+        Some(UsbClient(host.usb_session(restore)?))
     }
 
     pub fn vma2_usb_progress(&self) -> Option<(&'static str, [u64; 3])> {

@@ -775,6 +775,8 @@ pub struct System {
     pub vma2_aux: Option<Target>,
     /// Initialize only a completely blank Golden Gate AUX region 6.
     pub vma2_init_ean: bool,
+    /// Explicitly erase a dedicated VMA2 restore target.
+    pub vma2_erase: bool,
     /// Instead, this many bytes of engine memory back them, and nothing
     /// persists (`--storage-ram`).
     pub storage_ram: Option<u64>,
@@ -1051,6 +1053,7 @@ impl Default for System {
             nor: None,
             vma2_aux: None,
             vma2_init_ean: false,
+            vma2_erase: false,
             restore: false,
             restore_source: None,
             restore_manifest: false,
@@ -1670,7 +1673,8 @@ impl fmt::Display for System {
             boot_selection::SYSTEM_RECOVERY_OPTION,
             self.recovery == Some(recovery::Kind::System),
         )?;
-        line.flag("--restore-study", self.restore)?;
+        line.flag("--restore-study", self.restore && !self.vma2_erase)?;
+        line.flag("--vma2-erase", self.vma2_erase)?;
         line.value("--restore-source", written(&self.restore_source))?;
         line.value("--restore-manifest", self.restore_manifest_path.as_deref())?;
         line.value("--restore-identity", self.restore_identity)?;

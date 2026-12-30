@@ -350,7 +350,7 @@ fn check_staged(
 }
 
 pub struct Experiment {
-    usb: UsbId,
+    usb: Option<UsbId>,
     driver: Driver<Source, MuxStream>,
     proxy: Option<ReverseProxy>,
     terminal: bool,
@@ -808,7 +808,7 @@ impl Experiment {
     /// `verify` is [`Verify::OnRead`], which refuses a payload without them.
     pub fn new(
         source: Source,
-        usb: UsbId,
+        usb: Option<UsbId>,
         handoff: &Handoff,
         mode: Mode,
         identity: Option<usize>,
@@ -822,6 +822,11 @@ impl Experiment {
             signing_network,
         } = services;
         let manifest = inventory(handoff)?;
+        if usb.is_none() && (manifest.device_class != "vma2macosap"
+            || manifest.model != "VirtualMac2,1" || manifest.block_hashes.is_none())
+        {
+            return Err(refuse!("VMA2 needs a VirtualMac2,1 image with recorded block hashes"));
+        }
         let remote = source.remote.is_some();
         let prefetch_chunks = prefetch_chunks(source.reads_ahead());
         let purpose = match mode {
@@ -1107,9 +1112,16 @@ impl Experiment {
             return;
         }
         let label = self.mode.label();
-        let mut client = devices
-            .usb_client(self.usb)
-            .unwrap_or_else(|e| output::fatal(e));
+        let mut client = match self.usb {
+            Some(id) => devices.usb_client(id).unwrap_or_else(|e| output::fatal(e)),
+            #[cfg(feature = "vma2-restore")]
+            None => match devices.vma2_usb_client(true) {
+                Some(client) => client,
+                None => return,
+            },
+            #[cfg(not(feature = "vma2-restore"))]
+            None => output::fatal("missing restore USB controller"),
+        };
         if let Some(proxy) = &mut self.proxy {
             proxy.poll(&mut client);
         }
