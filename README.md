@@ -30,7 +30,7 @@ The pull requests below cover the initial work in six areas. The integrated bran
 
 ## Testing sign-in on J473DEV
 
-The software SEP uses the VM's own keys. It provides no Apple hardware certification or server-side trust guarantee. **App Store sign-in remains unresolved.** iCloud and Xcode sign-in need separate validation.
+The software SEP uses the VM's own keys. It provides no Apple hardware certification or server-side trust guarantee. **iCloud, App Store and Xcode sign-in remains unresolved.**
 
 Run the [guest diagnostics](https://github.com/vistaero/stambha/tree/local/reims-go-amd-firmware/guest/sep) from the development checkout inside macOS. Replace the example timestamps with the local time window around one attempt.
 
